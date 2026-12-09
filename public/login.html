@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>عيادة د. أحمد عمارة - دخول</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<form class="auth" id="login-form">
+    <div>
+        <p class="eyebrow" style="color:#b8903c">عيادة أسنان</p>
+        <h1 class="clinic">د. أحمد عمارة</h1>
+        <p class="tag" style="color:#7a6f66">سجل المرضى، المواعيد والحسابات</p>
+    </div>
+    <label class="field"><span>الإيميل</span><input class="inp" id="email" type="email" autocomplete="username" required></label>
+    <label class="field"><span>كلمة السر</span><input class="inp" id="password" type="password" autocomplete="current-password" required></label>
+    <p class="error" id="error" role="alert" hidden></p>
+    <button class="btn gold wide" type="submit">دخول</button>
+</form>
+<script>
+    const form = document.getElementById('login-form');
+    const error = document.getElementById('error');
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        error.hidden = true;
+        const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: document.getElementById('email').value, password: document.getElementById('password').value }),
+        });
+        if (res.ok) { window.location.href = '/'; return; }
+        const data = await res.json().catch(() => ({}));
+        error.textContent = data.error || 'مش قادر أدخل دلوقتي.';
+        error.hidden = false;
+    });
+</script>
+</body>
+</html>

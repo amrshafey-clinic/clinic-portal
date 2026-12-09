@@ -1,0 +1,73 @@
+-- Clinic portal schema (PostgreSQL 14+)
+-- One database shared by the clinic app and the public booking page.
+
+-- gen_random_uuid() is built into PostgreSQL 13+, so no extension is needed.
+
+create table if not exists clinic_user (
+    id            uuid primary key default gen_random_uuid(),
+    email         text unique not null,
+    phone         text,
+    password_hash text not null,
+    created_at    timestamptz not null default now()
+);
+
+create table if not exists session (
+    id         text primary key,
+    user_id    uuid not null references clinic_user (id) on delete cascade,
+    created_at timestamptz not null default now(),
+    expires_at timestamptz not null
+);
+
+create table if not exists patient (
+    id         uuid primary key default gen_random_uuid(),
+    name       text not null,
+    address    text not null default '',
+    phone      text not null default '',
+    age        text not null default '',
+    notes      text not null default '',
+    created_at timestamptz not null default now()
+);
+
+create table if not exists clinic_settings (
+    id         integer primary key default 1 check (id = 1),
+    name       text not null default 'عيادة أسنان',
+    doctor     text not null default 'د. أحمد عمارة',
+    phone      text not null default '',
+    address    text not null default '',
+    updated_at timestamptz not null default now()
+);
+
+insert into clinic_settings (id) values (1) on conflict (id) do nothing;
+
+create table if not exists service (
+    name  text primary key,
+    price integer not null default 0
+);
+
+create table if not exists booking (
+    id         uuid primary key default gen_random_uuid(),
+    patient_id uuid not null references patient (id) on delete cascade,
+    service    text not null,
+    date       date not null,
+    day        text not null default '',
+    time       text not null,
+    status     text not null default 'new'
+               check (status in ('new', 'confirmed', 'arrived', 'done', 'noshow', 'cancelled')),
+    plan       text not null default '',
+    price      integer not null default 0,
+    paid       integer not null default 0,
+    source     text not null default 'staff' check (source in ('staff', 'patient')),
+    created_at timestamptz not null default now()
+);
+
+create index if not exists booking_date_idx on booking (date);
+create index if not exists booking_patient_idx on booking (patient_id);
+
+-- One live booking per slot: prevents two patients taking the same time,
+-- including a patient racing the receptionist.
+create unique index if not exists booking_slot_live_idx
+    on booking (date, time)
+    where status in ('new', 'confirmed', 'arrived', 'done');
+
+-- Optional: keep sessions tidy.
+create index if not exists session_expiry_idx on session (expires_at);

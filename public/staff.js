@@ -1,0 +1,419 @@
+const STATUS_LABEL = { new: 'جديد', confirmed: 'مؤكد', arrived: 'وصل', done: 'تم الكشف', noshow: 'لم يحضر', cancelled: 'ملغي' };
+const STATUSES = ['new', 'confirmed', 'arrived', 'done', 'noshow', 'cancelled'];
+const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const SLOTS = ['15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
+
+let data = { patients: [], bookings: [], prices: {} };
+let tab = 'register';
+let q = '';
+let dateFilter = 'all';
+let statusFilter = 'all';
+let weekOffset = 0;
+let selectedDay = '';
+let sheet = null;
+let notice = '';
+
+const app = document.getElementById('app');
+const dialog = document.getElementById('sheet');
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => (n < 10 ? '0' + n : '' + n);
+const money = (n) => Number(n || 0).toLocaleString('en-US') + ' ج.م';
+
+function isoOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function todayIso() { return isoOf(new Date()); }
+function addDays(iso, n) { const [y, m, d] = iso.split('-').map(Number); const dt = new Date(y, m - 1, d); dt.setDate(dt.getDate() + n); return isoOf(dt); }
+function dayName(iso) { const [y, m, d] = String(iso).split('-').map(Number); const dt = new Date(y, m - 1, d); return isNaN(dt) ? '' : DAYS[dt.getDay()]; }
+function dateLabel(iso) { const p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '-' + p[1] + '-' + p[0] : iso; }
+function shortDate(iso) { const p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] : iso; }
+selectedDay = todayIso();
+
+async function api(path, method = 'GET', body) {
+    const res = await fetch(path, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 401) { window.location.href = '/login'; throw new Error('auth'); }
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || 'حصل خطأ.');
+    return payload;
+}
+
+const patientOf = (id) => data.patients.find((p) => p.id === id);
+const bookingOf = (id) => data.bookings.find((b) => b.id === id);
+const badge = (status) => '<span class="badge b-' + status + '">' + STATUS_LABEL[status] + '</span>';
+
+function row(b, p) {
+    const due = Math.max(0, b.price - b.paid);
+    return '<li class="card">' +
+        '<div class="card-head"><div><p class="card-name">' + esc(p.name) + '</p>' +
+        '<p class="card-sub">' + esc(b.service) + ' · ' + (b.day || dayName(b.date)) + ' <bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(b.time) + '</bdi></p></div>' +
+        badge(b.status) + '</div>' +
+        '<dl class="fields">' +
+        '<div><dt>العنوان</dt><dd>' + esc(p.address || '-') + '</dd></div>' +
+        '<div><dt>رقم الهاتف</dt><dd><bdi>' + esc(p.phone || '-') + '</bdi></dd></div>' +
+        '<div><dt>العمر</dt><dd>' + esc(p.age || '-') + '</dd></div>' +
+        '<div><dt>الخدمة</dt><dd>' + esc(b.service) + '</dd></div>' +
+        '<div><dt>تاريخ الحجز</dt><dd><bdi>' + dateLabel(b.date) + '</bdi></dd></div>' +
+        '<div><dt>توقيت الحجز</dt><dd><bdi>' + esc(b.time) + '</bdi></dd></div>' +
+        '<div><dt>خطة العلاج (بعد الكشف)</dt><dd>' + esc(b.plan || '-') + '</dd></div>' +
+        '<div><dt>الملاحظات</dt><dd>' + esc(p.notes || '-') + '</dd></div>' +
+        '<div><dt>الحساب</dt><dd>' + (due > 0 ? 'متبقي ' + money(due) : 'مدفوع') + '</dd></div>' +
+        '</dl>' +
+        '<div class="row">' +
+        (b.status === 'new' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="confirmed">تأكيد الحجز</button>' : '') +
+        (b.status === 'confirmed' ? '<button class="btn sm" data-action="status" data-id="' + b.id + '" data-status="arrived">تسجيل وصول</button>' : '') +
+        (b.status === 'arrived' ? '<button class="btn sm" data-action="status" data-id="' + b.id + '" data-status="done">تم الكشف</button>' : '') +
+        '<button class="btn sm" data-action="open-file" data-patient="' + p.id + '" data-booking="' + b.id + '">الملف</button>' +
+        '</div></li>';
+}
+
+function registerPanel() {
+    const today = todayIso();
+    const rows = data.bookings
+        .map((b) => ({ b, p: patientOf(b.patientId) }))
+        .filter((r) => r.p)
+        .sort((x, y) => ((x.b.date + x.b.time) < (y.b.date + y.b.time) ? 1 : -1));
+
+    const filtered = rows.filter(({ b, p }) => {
+        if (q && !(p.name.includes(q) || (p.phone || '').includes(q))) return false;
+        if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+        if (dateFilter === 'today' && b.date !== today) return false;
+        if (dateFilter === 'upcoming' && b.date <= today) return false;
+        if (dateFilter === 'past' && b.date >= today) return false;
+        return true;
+    });
+    const pending = data.bookings.filter((b) => b.status === 'new').length;
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><h2 class="panel-title">سجل المرضى</h2><div class="row">' +
+        '<a class="btn sm" href="/book" target="_blank" rel="noopener">صفحة حجز المرضى</a>' +
+        '<button class="btn sm gold" data-action="new-patient">مريض جديد</button></div></div>' +
+        '<div class="tools">' +
+        '<label class="field"><span>بحث بالاسم أو الموبايل</span><input class="inp" id="search" value="' + esc(q) + '" placeholder="اكتب حرفين وابحث"></label>' +
+        '<div class="chips-group"><span class="label">التاريخ</span><div class="chips">' +
+        [['all', 'الكل'], ['today', 'اليوم'], ['upcoming', 'قادم'], ['past', 'سابق']].map(([v, l]) =>
+            '<button class="chip' + (dateFilter === v ? ' on' : '') + '" data-action="date-filter" data-value="' + v + '">' + l + '</button>').join('') +
+        '</div></div>' +
+        '<div class="chips-group"><span class="label">حالة الحجز</span><div class="chips">' +
+        [['all', 'الكل']].concat(STATUSES.map((s) => [s, STATUS_LABEL[s]])).map(([v, l]) =>
+            '<button class="chip' + (statusFilter === v ? ' on' : '') + '" data-action="status-filter" data-value="' + v + '">' + l + '</button>').join('') +
+        '</div></div></div>' +
+        '<p class="count">' + filtered.length + ' من ' + rows.length + ' حجز' + (pending ? ' · ' + pending + ' طلب جديد مستني تأكيد' : '') + '</p>' +
+        (filtered.length
+            ? '<ul class="cards">' + filtered.map(({ b, p }) => row(b, p)).join('') + '</ul>'
+            : '<div class="empty"><p>مفيش حجوزات مطابقة للبحث أو الفلتر.</p><button class="btn sm" data-action="clear-filters">امسح البحث والفلتر</button></div>') +
+        '</section>';
+}
+
+function schedulePanel() {
+    const today = todayIso();
+    const week = [];
+    for (let i = 0; i < 7; i += 1) {
+        const iso = addDays(today, weekOffset * 7 + i);
+        const count = data.bookings.filter((b) => b.date === iso && b.status !== 'cancelled' && b.status !== 'noshow').length;
+        week.push({ iso, count });
+    }
+    const day = data.bookings
+        .filter((b) => b.date === selectedDay)
+        .sort((a, b) => (a.time < b.time ? -1 : 1))
+        .map((b) => ({ b, p: patientOf(b.patientId) }))
+        .filter((r) => r.p);
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><h2 class="panel-title">المواعيد</h2><div class="row">' +
+        '<button class="btn sm" data-action="today">النهاردة</button>' +
+        '<button class="btn sm gold" data-action="new-patient">حجز جديد</button></div></div>' +
+        '<div class="week-nav"><button class="arrow" data-action="week" data-delta="-1" aria-label="الأسبوع اللي فات">‹</button>' +
+        '<span class="week-label">أسبوع <bdi>' + shortDate(week[0].iso) + '</bdi> إلى <bdi>' + shortDate(week[6].iso) + '</bdi></span>' +
+        '<button class="arrow" data-action="week" data-delta="1" aria-label="الأسبوع الجاي">›</button></div>' +
+        '<div class="week">' + week.map((d) =>
+            '<button class="weekday' + (d.iso === selectedDay ? ' on' : '') + (d.iso === today ? ' today' : '') + '" data-action="day" data-iso="' + d.iso + '">' +
+            '<span>' + dayName(d.iso) + '</span><b>' + shortDate(d.iso) + '</b><i class="dot' + (d.count ? ' on' : '') + '">' + (d.count || '') + '</i></button>').join('') +
+        '</div>' +
+        '<p class="label">' + dayName(selectedDay) + ' <bdi>' + dateLabel(selectedDay) + '</bdi> · ' + day.length + ' موعد</p>' +
+        (day.length
+            ? '<ul class="appts">' + day.map(({ b, p }) =>
+                '<li class="appt"><div class="appt-top"><bdi class="time">' + esc(b.time) + '</bdi>' +
+                '<div class="who"><b>' + esc(p.name) + '</b><span>' + esc(b.service) + ' · متبقي ' + money(Math.max(0, b.price - b.paid)) + '</span></div>' +
+                badge(b.status) + '</div><div class="appt-actions">' +
+                (b.status === 'new' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="confirmed">تأكيد</button>' : '') +
+                (b.status === 'confirmed' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="arrived">وصل</button>' +
+                    '<button class="btn sm" data-action="status" data-id="' + b.id + '" data-status="noshow">لم يحضر</button>' : '') +
+                (b.status === 'arrived' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="done">تم الكشف</button>' : '') +
+                '<button class="btn sm" data-action="open-file" data-patient="' + p.id + '" data-booking="' + b.id + '">الملف</button>' +
+                '</div></li>').join('') + '</ul>'
+            : '<div class="empty"><p>مفيش مواعيد في اليوم ده.</p><button class="btn sm" data-action="new-patient">حجز جديد</button></div>') +
+        '</section>';
+}
+
+function moneyPanel() {
+    const active = data.bookings.filter((b) => b.status !== 'cancelled');
+    const total = active.reduce((s, b) => s + Number(b.price), 0);
+    const paid = active.reduce((s, b) => s + Math.min(Number(b.paid), Number(b.price)), 0);
+    const due = Math.max(0, total - paid);
+    const outstanding = active.filter((b) => b.price - b.paid > 0);
+    const services = Object.keys(data.prices);
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><h2 class="panel-title">الحسابات</h2></div>' +
+        '<div class="money"><div><span>المحصّل</span><b>' + money(paid) + '</b></div>' +
+        '<div><span>المتبقي</span><b class="due">' + money(due) + '</b></div>' +
+        '<div><span>إجمالي الخدمات</span><b>' + money(total) + '</b></div></div>' +
+        '<p class="label">حجوزات عليها متبقي</p>' +
+        (outstanding.length ? '<ul class="agenda">' + outstanding.map((b) => {
+            const p = patientOf(b.patientId);
+            if (!p) return '';
+            return '<li><div class="who"><b>' + esc(p.name) + '</b><span>' + esc(b.service) + ' · <bdi>' + dateLabel(b.date) + '</bdi> · دفع ' + money(b.paid) + ' من ' + money(b.price) + '</span></div>' +
+                '<div class="side"><b class="due">' + money(b.price - b.paid) + '</b><div class="row">' +
+                '<button class="btn sm gold" data-action="collect" data-id="' + b.id + '">تحصيل الباقي</button>' +
+                '<button class="btn sm" data-action="open-file" data-patient="' + p.id + '" data-booking="' + b.id + '">الملف</button>' +
+                '</div></div></li>';
+        }).join('') + '</ul>' : '<p class="empty">مفيش مبالغ متبقية.</p>') +
+        '<p class="label">أسعار الخدمات</p><p class="hint">الأسعار دي مبدئية، عدّلها لأسعار العيادة وهتتطبق على الحجوزات الجديدة.</p>' +
+        '<div class="prices">' + services.map((s) =>
+            '<div class="price-row"><span>' + esc(s) + '</span><input class="inp" type="number" min="0" value="' + Number(data.prices[s] || 0) + '" data-action="price" data-service="' + esc(s) + '" aria-label="سعر ' + esc(s) + '"></div>').join('') +
+        '</div></section>';
+}
+
+function render() {
+    const today = todayIso();
+    const todayCount = data.bookings.filter((b) => b.date === today && b.status !== 'cancelled' && b.status !== 'noshow').length;
+    const pending = data.bookings.filter((b) => b.status === 'new').length;
+    app.innerHTML =
+        '<header class="hero"><div class="brand"><span class="mark">' +
+        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5.5c-1.6-1.4-3.4-1.9-5-1.2C5 5.2 4.2 7.4 4.7 9.9c.4 2.2.9 3.2 1.2 5.2.3 1.9.5 3.4 1.5 3.6 1.1.2 1.3-1.6 1.7-3.1.3-1.2.7-1.9 1.5-1.9.9 0 1.2.7 1.5 1.9.4 1.5.6 3.3 1.7 3.1 1-.2 1.2-1.7 1.5-3.6.3-2 .8-3 1.2-5.2.5-2.5-.3-4.7-2.3-5.6-1.6-.7-3.4-.2-5 1.2Z"/></svg>' +
+        '</span><div><p class="eyebrow">' + esc((data.settings || {}).name || 'عيادة أسنان') + '</p><h1 class="clinic">' + esc((data.settings || {}).doctor || 'د. أحمد عمارة') + '</h1></div></div>' +
+        '<p class="tag">' + (((data.settings || {}).address) ? esc(data.settings.address) + ((data.settings || {}).phone ? ' · ' + esc(data.settings.phone) : '') : 'سجل المرضى، المواعيد، الحسابات، وحجز الكشف') + '</p>' +
+        '<div class="stats"><div><b>' + todayCount + '</b><span>حجوزات اليوم</span></div>' +
+        '<div><b>' + pending + '</b><span>طلبات جديدة</span></div>' +
+        '<div><b>' + data.patients.length + '</b><span>إجمالي المرضى</span></div></div></header>' +
+        '<nav class="tabs">' +
+        [['register', 'السجل'], ['schedule', 'المواعيد'], ['money', 'الحسابات'], ['settings', 'الإعدادات'], ['logout', 'خروج']].map(([v, l]) =>
+            '<button class="tab' + (tab === v ? ' on' : '') + '" data-action="tab" data-tab="' + v + '">' + l + '</button>').join('') +
+        '</nav>' +
+        (tab === 'register' ? registerPanel() : tab === 'schedule' ? schedulePanel() : tab === 'money' ? moneyPanel() : tab === 'settings' ? settingsPanel() : '');
+    const search = document.getElementById('search');
+    if (search && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
+}
+
+/* ---------- sheet ---------- */
+
+function openSheet(html) { dialog.innerHTML = html; if (!dialog.open) dialog.showModal(); }
+function closeSheet() { sheet = null; if (dialog.open) dialog.close(); }
+
+function patientFileSheet(patientId, editing = false) {
+    const p = patientOf(patientId);
+    if (!p) return;
+    const list = data.bookings.filter((b) => b.patientId === p.id).sort((a, b) => ((a.date + a.time) < (b.date + b.time) ? 1 : -1));
+    const total = list.filter((b) => b.status !== 'cancelled').reduce((s, b) => s + Number(b.price), 0);
+    const paid = list.filter((b) => b.status !== 'cancelled').reduce((s, b) => s + Math.min(Number(b.paid), Number(b.price)), 0);
+    const due = Math.max(0, total - paid);
+
+    const body = editing
+        ? '<form class="form" data-form="patient" data-id="' + p.id + '">' +
+            '<label class="field"><span>اسم المريض</span><input class="inp" name="name" value="' + esc(p.name) + '" required></label>' +
+            '<label class="field"><span>العنوان</span><input class="inp" name="address" value="' + esc(p.address) + '"></label>' +
+            '<label class="field"><span>رقم الهاتف</span><input class="inp" name="phone" inputmode="tel" value="' + esc(p.phone) + '"></label>' +
+            '<label class="field"><span>العمر</span><input class="inp" name="age" inputmode="numeric" value="' + esc(p.age) + '"></label>' +
+            '<label class="field"><span>الملاحظات</span><input class="inp" name="notes" value="' + esc(p.notes) + '" placeholder="حساسية، أمراض مزمنة، متابعة"></label>' +
+            '<p class="error" data-role="error" hidden></p>' +
+            '<div class="row"><button class="btn gold" type="submit">حفظ البيانات</button>' +
+            '<button class="btn" type="button" data-action="cancel-edit-patient" data-patient="' + p.id + '">إلغاء</button></div></form>'
+        : '<dl class="facts">' +
+            '<div><dt>رقم الهاتف</dt><dd><bdi>' + esc(p.phone || '-') + '</bdi></dd></div>' +
+            '<div><dt>العمر</dt><dd>' + esc(p.age || '-') + '</dd></div>' +
+            '<div><dt>العنوان</dt><dd>' + esc(p.address || '-') + '</dd></div>' +
+            '<div><dt>الملاحظات</dt><dd>' + esc(p.notes || '-') + '</dd></div></dl>' +
+            '<div class="money"><div><span>إجمالي الخدمات</span><b>' + money(total) + '</b></div>' +
+            '<div><span>المدفوع</span><b>' + money(paid) + '</b></div>' +
+            '<div><span>المتبقي</span><b class="' + (due > 0 ? 'due' : '') + '">' + money(due) + '</b></div></div>' +
+            '<p class="label">تاريخ الحجوزات (' + list.length + ')</p>' +
+            (list.length ? '<ul class="history">' + list.map((b) =>
+                '<li><div class="history-head"><span><bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(b.time) + '</bdi> · ' + (b.day || dayName(b.date)) + '</span>' + badge(b.status) + '</div>' +
+                '<p>' + esc(b.service) + ' · ' + money(b.price) + '، مدفوع ' + money(b.paid) + '</p>' +
+                (b.plan ? '<p class="hint">خطة العلاج: ' + esc(b.plan) + '</p>' : '') +
+                '<div><button class="btn sm" data-action="edit-booking" data-id="' + b.id + '" data-patient="' + p.id + '">تعديل الحجز والحساب</button></div></li>').join('') + '</ul>'
+                : '<p class="empty">مفيش حجوزات لسه.</p>') +
+            '<div class="row"><button class="btn gold" data-action="add-booking" data-patient="' + p.id + '">حجز جديد لنفس المريض</button>' +
+            '<button class="btn" data-action="edit-patient" data-patient="' + p.id + '">تعديل البيانات</button></div>';
+
+    openSheet('<div class="sheet-top"><div><p class="sheet-title">' + esc(p.name) + '</p>' +
+        '<p class="sheet-sub">ملف المريض' + (p.phone ? ' · ' + esc(p.phone) : '') + '</p></div>' +
+        '<button class="close" data-action="close-sheet" aria-label="إغلاق">✕</button></div>' + body);
+}
+
+function bookingSheet(bookingId, patientId) {
+    const b = bookingOf(bookingId);
+    const isNew = !b;
+    const draft = b || { service: Object.keys(data.prices)[0], date: todayIso(), time: '', status: 'confirmed', plan: '', price: Number(data.prices[Object.keys(data.prices)[0]] || 0), paid: 0 };
+    const services = Object.keys(data.prices);
+    openSheet('<div class="sheet-top"><div><p class="sheet-title">' + (isNew ? 'حجز جديد' : 'تعديل الحجز') + '</p>' +
+        '<p class="sheet-sub">' + esc((patientOf(patientId) || {}).name || '') + '</p></div>' +
+        '<button class="close" data-action="close-sheet" aria-label="إغلاق">✕</button></div>' +
+        '<form class="form" data-form="booking" data-id="' + (isNew ? '' : b.id) + '" data-patient="' + patientId + '">' +
+        '<label class="field"><span>الخدمة</span><select class="inp" name="service">' +
+        services.map((s) => '<option' + (s === draft.service ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
+        '<div class="two"><label class="field"><span>تاريخ الحجز</span><input class="inp" type="date" name="date" value="' + String(draft.date).slice(0, 10) + '" required></label>' +
+        '<label class="field"><span>توقيت الحجز</span><input class="inp" type="time" name="time" value="' + esc(draft.time) + '" required></label></div>' +
+        '<label class="field"><span>حالة الحجز</span><select class="inp" name="status">' +
+        STATUSES.map((s) => '<option value="' + s + '"' + (s === draft.status ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></label>' +
+        '<label class="field"><span>خطة العلاج (بعد الكشف)</span><input class="inp" name="plan" value="' + esc(draft.plan) + '"></label>' +
+        '<div class="two"><label class="field"><span>سعر الخدمة</span><input class="inp" type="number" min="0" name="price" value="' + Number(draft.price) + '"></label>' +
+        '<label class="field"><span>المدفوع</span><input class="inp" type="number" min="0" name="paid" value="' + Number(draft.paid) + '"></label></div>' +
+        '<p class="error" data-role="error" hidden></p>' +
+        '<div class="row"><button class="btn gold" type="submit">حفظ</button>' +
+        '<button class="btn" type="button" data-action="close-sheet">إلغاء</button>' +
+        (isNew ? '' : '<button class="btn danger" type="button" data-action="delete-booking" data-id="' + b.id + '">حذف الحجز</button>') +
+        '</div></form>');
+}
+
+function newPatientSheet() {
+    const services = Object.keys(data.prices);
+    const first = services[0] || '';
+    openSheet('<div class="sheet-top"><div><p class="sheet-title">مريض جديد</p><p class="sheet-sub">بيانات المريض وأول حجز</p></div>' +
+        '<button class="close" data-action="close-sheet" aria-label="إغلاق">✕</button></div>' +
+        '<form class="form" data-form="new">' +
+        '<label class="field"><span>اسم المريض</span><input class="inp" name="name" required></label>' +
+        '<label class="field"><span>العنوان</span><input class="inp" name="address"></label>' +
+        '<label class="field"><span>رقم الهاتف</span><input class="inp" name="phone" inputmode="tel"></label>' +
+        '<label class="field"><span>العمر</span><input class="inp" name="age" inputmode="numeric"></label>' +
+        '<label class="field"><span>الملاحظات</span><input class="inp" name="notes" placeholder="حساسية، أمراض مزمنة، متابعة"></label>' +
+        '<p class="label">الحجز</p>' +
+        '<label class="field"><span>الخدمة</span><select class="inp" name="service">' +
+        services.map((s) => '<option>' + esc(s) + '</option>').join('') + '</select></label>' +
+        '<div class="two"><label class="field"><span>تاريخ الحجز</span><input class="inp" type="date" name="date" value="' + todayIso() + '" required></label>' +
+        '<label class="field"><span>توقيت الحجز</span><input class="inp" type="time" name="time" value="15:00" required></label></div>' +
+        '<label class="field"><span>حالة الحجز</span><select class="inp" name="status">' +
+        STATUSES.map((s) => '<option value="' + s + '"' + (s === 'confirmed' ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></label>' +
+        '<p class="error" data-role="error" hidden></p>' +
+        '<div class="row"><button class="btn gold" type="submit">حفظ المريض والحجز</button>' +
+        '<button class="btn" type="button" data-action="close-sheet">إلغاء</button></div></form>');
+}
+
+function settingsPanel() {
+    const s = data.settings || {};
+    const services = Object.keys(data.prices || {});
+    return '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">بيانات العيادة</h2>' +
+        '<p class="panel-sub">الاسم واسم الدكتور والعنوان والتليفون بيظهروا في الهيدر هنا وفي صفحة حجز المرضى.</p></div></div>' +
+        (notice ? '<p class="hint ok-line">' + esc(notice) + '</p>' : '') +
+        '<form class="form" data-form="settings">' +
+        '<label class="field"><span>اسم العيادة</span><input class="inp" name="name" value="' + esc(s.name || '') + '" required></label>' +
+        '<label class="field"><span>اسم الدكتور</span><input class="inp" name="doctor" value="' + esc(s.doctor || '') + '" required></label>' +
+        '<div class="two"><label class="field"><span>تليفون العيادة</span><input class="inp" name="phone" inputmode="tel" value="' + esc(s.phone || '') + '"></label>' +
+        '<label class="field"><span>عنوان العيادة</span><input class="inp" name="address" value="' + esc(s.address || '') + '"></label></div>' +
+        '<p class="label">أسعار الخدمات</p><div class="prices">' +
+        services.map((n) => '<div class="price-row"><span>' + esc(n) + '</span><input class="inp" inputmode="numeric" data-action="price" data-service="' + esc(n) + '" value="' + Number(data.prices[n] || 0) + '"></div>').join('') +
+        '</div><p class="hint">تغيير السعر بيسري على الحجوزات الجديدة، والحجوزات القديمة بتفضل بسعرها.</p>' +
+        '<p class="error" data-role="error" hidden></p>' +
+        '<button class="btn gold wide" type="submit">حفظ البيانات</button></form></section>';
+}
+
+/* ---------- events ---------- */
+
+document.addEventListener('click', async (event) => {
+    const el = event.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+    try {
+        if (action === 'tab') {
+            if (el.dataset.tab === 'logout') {
+                await api('/api/logout', 'POST', {});
+                window.location.href = '/login';
+                return;
+            }
+            tab = el.dataset.tab;
+            notice = '';
+            render();
+        } else if (action === 'date-filter') { dateFilter = el.dataset.value; render(); }
+        else if (action === 'status-filter') { statusFilter = el.dataset.value; render(); }
+        else if (action === 'clear-filters') { q = ''; dateFilter = 'all'; statusFilter = 'all'; render(); }
+        else if (action === 'new-patient') newPatientSheet();
+        else if (action === 'open-file') patientFileSheet(el.dataset.patient);
+        else if (action === 'edit-patient') patientFileSheet(el.dataset.patient, true);
+        else if (action === 'cancel-edit-patient') patientFileSheet(el.dataset.patient, false);
+        else if (action === 'add-booking') bookingSheet('', el.dataset.patient);
+        else if (action === 'edit-booking') bookingSheet(el.dataset.id, el.dataset.patient);
+        else if (action === 'close-sheet') closeSheet();
+        else if (action === 'week') { weekOffset += Number(el.dataset.delta); render(); }
+        else if (action === 'day') { selectedDay = el.dataset.iso; render(); }
+        else if (action === 'today') { weekOffset = 0; selectedDay = todayIso(); render(); }
+        else if (action === 'status') {
+            await api('/api/bookings/' + el.dataset.id, 'PATCH', { status: el.dataset.status });
+            await load();
+        } else if (action === 'collect') {
+            await api('/api/bookings/' + el.dataset.id + '/pay', 'POST', {});
+            await load();
+        } else if (action === 'delete-booking') {
+            await api('/api/bookings/' + el.dataset.id, 'DELETE');
+            closeSheet();
+            await load();
+        }
+    } catch (error) {
+        showError(error.message);
+    }
+});
+
+document.addEventListener('input', (event) => {
+    if (event.target.id === 'search') { q = event.target.value; render(); }
+});
+
+document.addEventListener('change', async (event) => {
+    const el = event.target;
+    if (el.dataset.action === 'price') {
+        try {
+            await api('/api/prices', 'PUT', { service: el.dataset.service, price: Number(el.value) });
+            data.prices[el.dataset.service] = Number(el.value);
+        } catch (error) { showError(error.message); }
+    }
+});
+
+document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('form[data-form]');
+    if (!form) return;
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form).entries());
+    const errorBox = form.querySelector('[data-role="error"]');
+    if (errorBox) errorBox.hidden = true;
+    try {
+        if (form.dataset.form === 'patient') {
+            await api('/api/patients/' + form.dataset.id, 'PATCH', values);
+            await load();
+            patientFileSheet(form.dataset.id, false);
+        } else if (form.dataset.form === 'booking') {
+            const patientId = form.dataset.patient;
+            if (form.dataset.id) {
+                await api('/api/bookings/' + form.dataset.id, 'PATCH', values);
+                await load();
+                patientFileSheet(patientId, false);
+            } else {
+                await api('/api/bookings', 'POST', { ...values, patientId, name: (patientOf(patientId) || {}).name });
+                await load();
+                patientFileSheet(patientId, false);
+            }
+        } else if (form.dataset.form === 'settings') {
+            await api('/api/settings', 'PUT', values);
+            notice = 'تم حفظ بيانات العيادة.';
+            await load();
+            return;
+        } else if (form.dataset.form === 'new') {
+            await api('/api/bookings', 'POST', values);
+            closeSheet();
+            await load();
+        }
+    } catch (error) {
+        if (errorBox) { errorBox.textContent = error.message; errorBox.hidden = false; }
+    }
+});
+
+function showError(message) { window.alert(message); }
+
+async function load() {
+    data = await api('/api/state');
+    render();
+    if (sheet) sheet();
+}
+
+(async () => {
+    await load();
+})();

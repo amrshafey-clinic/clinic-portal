@@ -1,0 +1,363 @@
+// Clinic portal server: clinic login + staff app + public patient booking page,
+// both reading and writing one PostgreSQL database.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { db } from './db.mjs';
+
+const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const PUBLIC = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT || 3000);
+const SECRET = process.env.SESSION_SECRET || 'dev-only-secret-change-me';
+const COOKIE = 'clinic_sid';
+const SESSION_DAYS = 30;
+
+const SERVICES = ['كشف وتشخيص', 'ازالة جير', 'حشو', 'خلع', 'علاج عصب', 'تقويم', 'طقم متحرك', 'زراعة أسنان'];
+const SLOTS = ['15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
+const STATUSES = ['new', 'confirmed', 'arrived', 'done', 'noshow', 'cancelled'];
+const DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+/* ---------- helpers ---------- */
+
+const sign = (value) => crypto.createHmac('sha256', SECRET).update(value).digest('hex');
+
+function hashPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    return salt + ':' + crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function verifyPassword(password, stored) {
+    const [salt, hash] = String(stored).split(':');
+    if (!salt || !hash) return false;
+    const calc = crypto.scryptSync(password, salt, 64).toString('hex');
+    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(calc, 'hex'));
+}
+
+function parseCookies(req) {
+    const out = {};
+    (req.headers.cookie || '').split(';').forEach((part) => {
+        const i = part.indexOf('=');
+        if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    });
+    return out;
+}
+
+function setCookie(res, value, maxAgeSeconds) {
+    const bits = [COOKIE + '=' + value, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+    if (maxAgeSeconds) bits.push('Max-Age=' + maxAgeSeconds);
+    if (process.env.NODE_ENV === 'production') bits.push('Secure');
+    res.setHeader('Set-Cookie', bits.join('; '));
+}
+
+function send(res, code, body, headers = {}) {
+    const payload = typeof body === 'string' ? body : JSON.stringify(body);
+    res.writeHead(code, { 'Content-Type': typeof body === 'string' ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+    res.end(payload);
+}
+
+const json = (res, code, obj) => send(res, code, obj);
+const bad = (res, code, message) => json(res, code, { error: message });
+
+function readBody(req, limit = 200_000) {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks = [];
+        req.on('data', (chunk) => {
+            size += chunk.length;
+            if (size > limit) { reject(new Error('too large')); req.destroy(); return; }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            if (!chunks.length) return resolve({});
+            try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(new Error('bad json')); }
+        });
+        req.on('error', reject);
+    });
+}
+
+/* ---------- auth ---------- */
+
+async function currentUser(req) {
+    const sid = parseCookies(req)[COOKIE];
+    if (!sid) return null;
+    const [id, mac] = sid.split('.');
+    if (!id || !mac || sign(id) !== mac) return null;
+    return db.one(
+        `select u.id, u.email, u.phone from session s join clinic_user u on u.id = s.user_id
+         where s.id = $1 and s.expires_at > now()`,
+        [id],
+    );
+}
+
+const attempts = new Map();
+
+async function login(req, res) {
+    const body = await readBody(req);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const ip = req.socket.remoteAddress || '?';
+    const record = attempts.get(ip) || { count: 0, at: Date.now() };
+    if (record.count >= 8 && Date.now() - record.at < 15 * 60_000) return bad(res, 429, 'محاولات كتير. جرب بعد ربع ساعة.');
+    const user = await db.one('select * from clinic_user where lower(email) = $1', [email]);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+        attempts.set(ip, { count: record.count + 1, at: record.count ? record.at : Date.now() });
+        return bad(res, 401, 'الإيميل أو كلمة السر غلط.');
+    }
+    attempts.delete(ip);
+    const id = crypto.randomBytes(24).toString('hex');
+    await db.query('insert into session (id, user_id, expires_at) values ($1, $2, now() + interval \'' + SESSION_DAYS + ' days\')', [id, user.id]);
+    await db.query('delete from session where expires_at < now()');
+    setCookie(res, id + '.' + sign(id), SESSION_DAYS * 86400);
+    return json(res, 200, { ok: true });
+}
+
+/* ---------- data ---------- */
+
+async function clinicSettings() {
+    const row = await db.one('select name, doctor, phone, address from clinic_settings where id = 1');
+    return row || { name: 'عيادة أسنان', doctor: 'د. أحمد عمارة', phone: '', address: '' };
+}
+
+async function state(res) {
+    const patients = await db.all('select id, name, address, phone, age, notes from patient order by created_at');
+    const bookings = await db.all(
+        `select b.id, b.patient_id as "patientId", b.service, to_char(b.date, 'YYYY-MM-DD') as date,
+                b.day, b.time, b.status, b.plan, b.price, b.paid, b.source
+         from booking b order by b.date desc, b.time desc`,
+    );
+    const prices = {};
+    (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
+    return json(res, 200, { patients, bookings, prices, settings: await clinicSettings() });
+}
+
+const dayOf = (iso) => {
+    const [y, m, d] = String(iso).split('-').map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d));
+    return DAY_NAMES[date.getUTCDay()];
+};
+
+async function createBooking(req, res, publicBooking) {
+    const body = await readBody(req);
+    const name = String(body.name || '').trim();
+    const phone = String(body.phone || '').trim();
+    const service = String(body.service || '').trim();
+    const date = String(body.date || '').trim();
+    const time = String(body.time || '').trim();
+    const age = String(body.age || '').trim();
+    const address = String(body.address || '').trim();
+    const notes = String(body.notes || '').trim();
+
+    if (name.length < 3) return bad(res, 400, 'اكتب اسم المريض.');
+    if (phone.replace(/\D/g, '').length < 8) return bad(res, 400, 'اكتب رقم موبايل صحيح.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return bad(res, 400, 'اختار تاريخ الحجز.');
+    if (!SLOTS.includes(time) && !/^\d{2}:\d{2}$/.test(time)) return bad(res, 400, 'اختار توقيت الحجز.');
+    if (!SERVICES.includes(service)) return bad(res, 400, 'اختار الخدمة.');
+
+    const priceRow = await db.one('select price from service where name = $1', [service]);
+    const price = publicBooking ? (priceRow?.price ?? 0) : Number(body.price ?? priceRow?.price ?? 0);
+    const status = publicBooking ? 'new' : (STATUSES.includes(body.status) ? body.status : 'confirmed');
+
+    let patientId = body.patientId || null;
+    if (patientId) {
+        const exists = await db.one('select id from patient where id = $1', [patientId]);
+        if (!exists) return bad(res, 404, 'المريض مش موجود.');
+        await db.query('update patient set name=$2, address=$3, phone=$4, age=$5, notes=$6 where id=$1', [patientId, name, address, phone, age, notes]);
+    } else {
+        const row = await db.one(
+            'insert into patient (name, address, phone, age, notes) values ($1,$2,$3,$4,$5) returning id',
+            [name, address, phone, age, notes],
+        );
+        patientId = row.id;
+    }
+
+    try {
+        const booking = await db.one(
+            `insert into booking (patient_id, service, date, day, time, status, plan, price, paid, source)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             returning id, to_char(date,'YYYY-MM-DD') as date, time, status, price`,
+            [patientId, service, date, dayOf(date), time, status, String(body.plan || ''), price, publicBooking ? 0 : Number(body.paid || 0), publicBooking ? 'patient' : 'staff'],
+        );
+        return json(res, 201, { booking, patientId });
+    } catch (error) {
+        if (String(error.message).includes('booking_slot_live_idx')) return bad(res, 409, 'الميعاد ده اتحجز. اختار ميعاد تاني.');
+        throw error;
+    }
+}
+
+async function updateBooking(req, res, id) {
+    const body = await readBody(req);
+    const current = await db.one('select * from booking where id = $1', [id]);
+    if (!current) return bad(res, 404, 'الحجز مش موجود.');
+    const date = String(body.date || current.date).slice(0, 10);
+    const time = String(body.time || current.time);
+    const status = STATUSES.includes(body.status) ? body.status : current.status;
+    const service = SERVICES.includes(body.service) ? body.service : current.service;
+    try {
+        const row = await db.one(
+            `update booking set service=$2, date=$3, day=$4, time=$5, status=$6, plan=$7, price=$8, paid=$9
+             where id=$1 returning id, to_char(date,'YYYY-MM-DD') as date, time, status, price, paid`,
+            [id, service, date, dayOf(date), time, status, String(body.plan ?? current.plan), Number(body.price ?? current.price), Number(body.paid ?? current.paid)],
+        );
+        return json(res, 200, { booking: row });
+    } catch (error) {
+        if (String(error.message).includes('booking_slot_live_idx')) return bad(res, 409, 'الميعاد ده محجوز لحجز تاني.');
+        throw error;
+    }
+}
+
+async function publicConfig(res) {
+    const services = await db.all('select name, price from service order by name');
+    return json(res, 200, { services, slots: SLOTS, clinic: await clinicSettings() });
+}
+
+async function publicSlots(req, res, url) {
+    const date = url.searchParams.get('date') || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return bad(res, 400, 'تاريخ غير صحيح.');
+    const rows = await db.all(
+        `select time from booking where date = $1 and status in ('new','confirmed','arrived','done')`,
+        [date],
+    );
+    return json(res, 200, { taken: rows.map((r) => r.time) });
+}
+
+/* ---------- static ---------- */
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' };
+
+function serveFile(res, file) {
+    const full = path.join(PUBLIC, path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
+    if (!full.startsWith(PUBLIC) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) return false;
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    fs.createReadStream(full).pipe(res);
+    return true;
+}
+
+/* ---------- router ---------- */
+
+const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
+    try {
+        // public API
+        if (req.method === 'GET' && p === '/api/health') {
+            try {
+                await db.query('select 1');
+                return json(res, 200, { ok: true, db: 'ok', time: new Date().toISOString() });
+            } catch (error) {
+                return json(res, 503, { ok: false, db: 'down' });
+            }
+        }
+        if (req.method === 'GET' && p === '/api/public/config') return await publicConfig(res);
+        if (req.method === 'GET' && p === '/api/public/slots') return await publicSlots(req, res, url);
+        if (req.method === 'POST' && p === '/api/public/book') return await createBooking(req, res, true);
+        if (req.method === 'POST' && p === '/api/login') return await login(req, res);
+        if (req.method === 'GET' && p === '/api/me') {
+            const user = await currentUser(req);
+            return user ? json(res, 200, { user }) : bad(res, 401, 'مش مسجل دخول.');
+        }
+
+        // pages and static assets are public; only /api/* needs a session
+        if (req.method === 'GET' && (p === '/login' || p === '/book')) {
+            return serveFile(res, p === '/login' ? 'login.html' : 'book.html') || bad(res, 404, 'not found');
+        }
+        if (req.method === 'GET' && /^\/[\w.-]+\.(css|js|png|svg|ico)$/.test(p) && serveFile(res, p.slice(1))) return;
+
+        const user = await currentUser(req);
+        if (!user) {
+            if (p.startsWith('/api/')) return bad(res, 401, 'مش مسجل دخول.');
+            return send(res, 302, '', { Location: '/login' });
+        }
+
+        if (req.method === 'POST' && p === '/api/logout') {
+            const sid = (parseCookies(req)[COOKIE] || '').split('.')[0];
+            if (sid) await db.query('delete from session where id = $1', [sid]);
+            setCookie(res, '', 0);
+            return json(res, 200, { ok: true });
+        }
+        if (req.method === 'GET' && p === '/api/state') return await state(res);
+        if (req.method === 'POST' && p === '/api/bookings') return await createBooking(req, res, false);
+
+        const bookingMatch = p.match(/^\/api\/bookings\/([\w-]+)$/);
+        if (bookingMatch && req.method === 'PATCH') return await updateBooking(req, res, bookingMatch[1]);
+        if (bookingMatch && req.method === 'DELETE') {
+            await db.query('delete from booking where id = $1', [bookingMatch[1]]);
+            return json(res, 200, { ok: true });
+        }
+        const payMatch = p.match(/^\/api\/bookings\/([\w-]+)\/pay$/);
+        if (payMatch && req.method === 'POST') {
+            await db.query('update booking set paid = price where id = $1', [payMatch[1]]);
+            return json(res, 200, { ok: true });
+        }
+        const patientMatch = p.match(/^\/api\/patients\/([\w-]+)$/);
+        if (patientMatch && req.method === 'PATCH') {
+            const body = await readBody(req);
+            await db.query('update patient set name=$2, address=$3, phone=$4, age=$5, notes=$6 where id=$1', [
+                patientMatch[1], String(body.name || '').trim(), String(body.address || ''), String(body.phone || ''), String(body.age || ''), String(body.notes || ''),
+            ]);
+            return json(res, 200, { ok: true });
+        }
+        if (p === '/api/settings' && req.method === 'PUT') {
+            const body = await readBody(req);
+            const name = String(body.name || '').trim();
+            const doctor = String(body.doctor || '').trim();
+            if (!name) return bad(res, 400, 'اكتب اسم العيادة.');
+            if (!doctor) return bad(res, 400, 'اكتب اسم الدكتور.');
+            await db.query('update clinic_settings set name=$1, doctor=$2, phone=$3, address=$4, updated_at=now() where id = 1', [
+                name, doctor, String(body.phone || '').trim(), String(body.address || '').trim(),
+            ]);
+            return json(res, 200, { settings: await clinicSettings() });
+        }
+        if (p === '/api/prices' && req.method === 'PUT') {
+            const body = await readBody(req);
+            if (!SERVICES.includes(body.service)) return bad(res, 400, 'خدمة غير معروفة.');
+            await db.query('insert into service (name, price) values ($1,$2) on conflict (name) do update set price = excluded.price', [body.service, Number(body.price) || 0]);
+            return json(res, 200, { ok: true });
+        }
+
+        if (req.method === 'GET') {
+            if (p === '/' && serveFile(res, 'index.html')) return;
+            if (serveFile(res, p)) return;
+        }
+        return bad(res, 404, 'not found');
+    } catch (error) {
+        console.error(error);
+        return bad(res, 500, 'حصل خطأ في السيرفر.');
+    }
+});
+
+/* ---------- boot ---------- */
+
+async function boot() {
+    // A free-tier database starts empty: create the tables and the clinic account
+    // on first boot so deploying needs no shell access.
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+        try {
+            await db.ensureSchema();
+            break;
+        } catch (error) {
+            if (attempt === 5) throw error;
+            console.warn('[boot] database not ready yet, retrying (' + attempt + '/5)');
+            await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+        }
+    }
+    const email = String(process.env.CLINIC_EMAIL || '').trim();
+    const password = String(process.env.CLINIC_PASSWORD || '');
+    if (email && password.length >= 10) {
+        const existing = await db.one('select id from clinic_user where lower(email) = lower($1)', [email]);
+        if (existing) {
+            await db.query('update clinic_user set password_hash = $2 where id = $1', [existing.id, hashPassword(password)]);
+            console.log('[boot] clinic account password synced for ' + email);
+        } else {
+            await db.query('insert into clinic_user (email, password_hash) values ($1,$2)', [email, hashPassword(password)]);
+            console.log('[boot] clinic account created for ' + email);
+        }
+    }
+}
+
+boot().then(() => {
+    server.listen(PORT, () => console.log('clinic portal on http://localhost:' + PORT));
+}).catch((error) => {
+    console.error('[boot] failed:', error);
+    process.exit(1);
+});

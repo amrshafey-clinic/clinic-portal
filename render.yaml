@@ -1,0 +1,26 @@
+# Render Blueprint: deploys the clinic app on Render's free web service.
+# The database lives on Neon's free plan (Render's own free Postgres expires after
+# 30 days, so it is not used here).
+#
+# 1. Create a free Neon project and copy its connection string.
+# 2. On Render: New > Blueprint, point it at this repo.
+# 3. Fill DATABASE_URL, CLINIC_EMAIL and CLINIC_PASSWORD when Render asks.
+services:
+  - type: web
+    name: clinic-portal
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.mjs
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CLINIC_EMAIL
+        sync: false
+      - key: CLINIC_PASSWORD
+        sync: false

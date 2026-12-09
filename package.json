@@ -1,0 +1,16 @@
+{
+  "name": "clinic-portal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Clinic portal: staff register, appointments, accounts and a public booking page on one PostgreSQL database.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs",
+    "migrate": "node migrate.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "pg": "^8.13.1"
+  }
+}

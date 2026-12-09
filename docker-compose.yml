@@ -1,0 +1,38 @@
+# One small server for the whole clinic: app + Postgres on a single VPS.
+# Usage on the server:
+#   1. copy this project to /srv/clinic
+#   2. cp .env.example .env and fill DATABASE_URL=postgres://clinic:PASSWORD@db:5432/clinic
+#      plus SESSION_SECRET and NODE_ENV=production
+#   3. docker compose up -d --build
+#   4. docker compose exec app node migrate.mjs --email you@clinic.com --password '...'
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clinic
+      POSTGRES_USER: clinic
+      POSTGRES_PASSWORD: change-this-password
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clinic -d clinic"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://clinic:change-this-password@db:5432/clinic
+      PGSSL: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+
+volumes:
+  db-data:
