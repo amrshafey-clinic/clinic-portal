@@ -116,7 +116,7 @@ async function login(req, res) {
 
 async function clinicSettings() {
     const row = await db.one('select name, doctor, phone, address from clinic_settings where id = 1');
-    return row || { name: 'عيادة أسنان', doctor: 'د. أحمد عمارة', phone: '', address: '' };
+    return row || { name: '', doctor: '', phone: '', address: '' };
 }
 
 async function state(res) {

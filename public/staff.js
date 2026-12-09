@@ -177,13 +177,14 @@ function moneyPanel() {
 }
 
 function render() {
+    document.title = (((data.settings || {}).name) || 'العيادة') + ' · سجل المرضى';
     const today = todayIso();
     const todayCount = data.bookings.filter((b) => b.date === today && b.status !== 'cancelled' && b.status !== 'noshow').length;
     const pending = data.bookings.filter((b) => b.status === 'new').length;
     app.innerHTML =
         '<header class="hero"><div class="brand"><span class="mark">' +
         '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5.5c-1.6-1.4-3.4-1.9-5-1.2C5 5.2 4.2 7.4 4.7 9.9c.4 2.2.9 3.2 1.2 5.2.3 1.9.5 3.4 1.5 3.6 1.1.2 1.3-1.6 1.7-3.1.3-1.2.7-1.9 1.5-1.9.9 0 1.2.7 1.5 1.9.4 1.5.6 3.3 1.7 3.1 1-.2 1.2-1.7 1.5-3.6.3-2 .8-3 1.2-5.2.5-2.5-.3-4.7-2.3-5.6-1.6-.7-3.4-.2-5 1.2Z"/></svg>' +
-        '</span><div><p class="eyebrow">' + esc((data.settings || {}).name || 'عيادة أسنان') + '</p><h1 class="clinic">' + esc((data.settings || {}).doctor || 'د. أحمد عمارة') + '</h1></div></div>' +
+        '</span><div>' + (((data.settings || {}).doctor) ? '<p class="eyebrow">' + esc((data.settings || {}).name || '') + '</p>' : '') + '<h1 class="clinic">' + esc((data.settings || {}).doctor || (data.settings || {}).name || 'العيادة') + '</h1></div></div>' +
         '<p class="tag">' + (((data.settings || {}).address) ? esc(data.settings.address) + ((data.settings || {}).phone ? ' · ' + esc(data.settings.phone) : '') : 'سجل المرضى، المواعيد، الحسابات، وحجز الكشف') + '</p>' +
         '<div class="stats"><div><b>' + todayCount + '</b><span>حجوزات اليوم</span></div>' +
         '<div><b>' + pending + '</b><span>طلبات جديدة</span></div>' +

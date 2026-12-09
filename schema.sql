@@ -31,7 +31,7 @@ create table if not exists patient (
 create table if not exists clinic_settings (
     id         integer primary key default 1 check (id = 1),
     name       text not null default 'عيادة أسنان',
-    doctor     text not null default 'د. أحمد عمارة',
+    doctor     text not null default '',
     phone      text not null default '',
     address    text not null default '',
     updated_at timestamptz not null default now()

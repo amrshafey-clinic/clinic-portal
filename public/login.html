@@ -3,14 +3,14 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>عيادة د. أحمد عمارة - دخول</title>
+    <title>دخول العيادة</title>
     <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <form class="auth" id="login-form">
     <div>
-        <p class="eyebrow" style="color:#b8903c">عيادة أسنان</p>
-        <h1 class="clinic">د. أحمد عمارة</h1>
+        <p class="eyebrow" id="clinic-name" style="color:#b8903c"></p>
+        <h1 class="clinic" id="clinic-title"></h1>
         <p class="tag" style="color:#7a6f66">سجل المرضى، المواعيد والحسابات</p>
     </div>
     <label class="field"><span>الإيميل</span><input class="inp" id="email" type="email" autocomplete="username" required></label>
@@ -19,6 +19,16 @@
     <button class="btn gold wide" type="submit">دخول</button>
 </form>
 <script>
+    fetch('/api/public/config').then((r) => r.json()).then((data) => {
+        const clinic = data.clinic || {};
+        const name = clinic.name || '';
+        const doctor = clinic.doctor || '';
+        document.title = (name || 'العيادة') + ' - دخول';
+        const title = document.getElementById('clinic-title');
+        const eyebrow = document.getElementById('clinic-name');
+        title.textContent = doctor || name || 'العيادة';
+        if (doctor && name) { eyebrow.textContent = name; } else { eyebrow.style.display = 'none'; }
+    }).catch(() => {});
     const form = document.getElementById('login-form');
     const error = document.getElementById('error');
     form.addEventListener('submit', async (event) => {
