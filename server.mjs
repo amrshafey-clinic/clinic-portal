@@ -309,7 +309,6 @@ const server = http.createServer(async (req, res) => {
             const name = String(body.name || '').trim();
             const doctor = String(body.doctor || '').trim();
             if (!name) return bad(res, 400, 'اكتب اسم العيادة.');
-            if (!doctor) return bad(res, 400, 'اكتب اسم الدكتور.');
             await db.query('update clinic_settings set name=$1, doctor=$2, phone=$3, address=$4, updated_at=now() where id = 1', [
                 name, doctor, String(body.phone || '').trim(), String(body.address || '').trim(),
             ]);

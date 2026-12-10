@@ -300,7 +300,7 @@ function settingsPanel() {
         (notice ? '<p class="hint ok-line">' + esc(notice) + '</p>' : '') +
         '<form class="form" data-form="settings">' +
         '<label class="field"><span>اسم العيادة</span><input class="inp" name="name" value="' + esc(s.name || '') + '" required></label>' +
-        '<label class="field"><span>اسم الدكتور</span><input class="inp" name="doctor" value="' + esc(s.doctor || '') + '" required></label>' +
+        '<label class="field"><span>اسم الدكتور</span><input class="inp" name="doctor" value="' + esc(s.doctor || '') + '"></label>' +
         '<div class="two"><label class="field"><span>تليفون العيادة</span><input class="inp" name="phone" inputmode="tel" value="' + esc(s.phone || '') + '"></label>' +
         '<label class="field"><span>عنوان العيادة</span><input class="inp" name="address" value="' + esc(s.address || '') + '"></label></div>' +
         '<p class="label">أسعار الخدمات</p><div class="prices">' +
