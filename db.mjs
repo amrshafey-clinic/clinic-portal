@@ -22,8 +22,23 @@ if (process.env.DATABASE_URL) {
         idleTimeoutMillis: 10000,
         connectionTimeoutMillis: 15000,
     });
-    query = (text, params) => pool.query(text, params);
-    execSql = (text) => pool.query(text);
+    // A free Neon database that has just woken up (or a stale idle socket) can
+    // fail the first statement. Reads are safe to repeat, so they get one retry
+    // instead of showing the staff an error on the first screen of the morning.
+    const isRead = (text) => /^\s*(select|with)\b/i.test(String(text));
+    const run = async (text, params) => {
+        try {
+            return await pool.query(text, params);
+        } catch (error) {
+            if (!isRead(text)) throw error;
+            const message = String((error && error.message) || '');
+            if (!/terminated|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timeout|server closed|starting up/i.test(message)) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            return pool.query(text, params);
+        }
+    };
+    query = run;
+    execSql = (text) => run(text);
 } else {
     const { PGlite } = await import('@electric-sql/pglite');
     const mem = await PGlite.create();
