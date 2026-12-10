@@ -187,9 +187,16 @@ async function createBooking(req, res, publicBooking) {
 
 async function updateBooking(req, res, id) {
     const body = await readBody(req);
-    const current = await db.one('select * from booking where id = $1', [id]);
+    // Read the date as text: node-postgres returns a real Date object for a date
+    // column, and String(date).slice(0,10) gives "Sun Dec 20", not "2026-12-20".
+    const current = await db.one(
+        `select id, service, to_char(date, 'YYYY-MM-DD') as date, time, status, plan, price, paid
+         from booking where id = $1`,
+        [id],
+    );
     if (!current) return bad(res, 404, 'الحجز مش موجود.');
     const date = String(body.date || current.date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return bad(res, 400, 'تاريخ الحجز غير صحيح.');
     const time = String(body.time || current.time);
     const status = STATUSES.includes(body.status) ? body.status : current.status;
     const service = SERVICES.includes(body.service) ? body.service : current.service;
