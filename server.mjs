@@ -128,8 +128,8 @@ async function state(res) {
     );
     const visits = await db.all(
         `select id, patient_id as "patientId", to_char(date, 'YYYY-MM-DD') as date,
-                done, plan, next_plan as "nextPlan"
-         from visit_session order by date desc, created_at desc`,
+                done, plan, next_plan as "nextPlan", steps, course_done as "courseDone"
+         from visit_session order by date asc, created_at asc`,
     );
     const prices = {};
     (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
@@ -221,7 +221,17 @@ async function updateBooking(req, res, id) {
 /* ---------- patient follow-up (visit sessions) ---------- */
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const VISIT_FIELDS = 'id, patient_id as "patientId", to_char(date, \'YYYY-MM-DD\') as date, done, plan, next_plan as "nextPlan"';
+const VISIT_FIELDS = 'id, patient_id as "patientId", to_char(date, \'YYYY-MM-DD\') as date, done, plan, next_plan as "nextPlan", steps, course_done as "courseDone"';
+
+// The steps the dentist taps in English, plus anything he types himself.
+function visitSteps(body) {
+    const picked = String(body.steps || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const typed = String(body.stepsText || '').trim();
+    if (typed) picked.push(typed);
+    return Array.from(new Set(picked));
+}
+
+const visitDone = (body) => body.courseDone === 'on' || body.courseDone === true || body.courseDone === 'true';
 
 async function createVisit(req, res) {
     const body = await readBody(req);
@@ -230,15 +240,17 @@ async function createVisit(req, res) {
     const done = String(body.done || '').trim();
     const plan = String(body.plan || '').trim();
     const nextPlan = String(body.nextPlan || '').trim();
+    const steps = visitSteps(body);
+    const courseDone = visitDone(body);
     if (!patientId) return bad(res, 400, 'اختار المريض الأول.');
     if (!ISO_DATE.test(date)) return bad(res, 400, 'اختار تاريخ الجلسة.');
-    if (!done && !plan && !nextPlan) return bad(res, 400, 'اكتب اللي اتعمل في الجلسة أو خطة العلاج.');
+    if (!done && !plan && !nextPlan && !steps.length) return bad(res, 400, 'اختار خطوات الجلسة أو اكتب اللي اتعمل.');
     const patient = await db.one('select id from patient where id = $1', [patientId]);
     if (!patient) return bad(res, 404, 'المريض مش موجود.');
     const row = await db.one(
-        `insert into visit_session (patient_id, date, done, plan, next_plan)
-         values ($1,$2,$3,$4,$5) returning ` + VISIT_FIELDS,
-        [patientId, date, done, plan, nextPlan],
+        `insert into visit_session (patient_id, date, done, plan, next_plan, steps, course_done)
+         values ($1,$2,$3,$4,$5,$6,$7) returning ` + VISIT_FIELDS,
+        [patientId, date, done, plan, nextPlan, steps, courseDone],
     );
     return json(res, 201, { visit: row });
 }
@@ -251,9 +263,11 @@ async function updateVisit(req, res, id) {
     const date = String(body.date || current.date).slice(0, 10);
     if (!ISO_DATE.test(date)) return bad(res, 400, 'تاريخ الجلسة غير صحيح.');
     const row = await db.one(
-        `update visit_session set date=$2, done=$3, plan=$4, next_plan=$5, updated_at=now()
+        `update visit_session set date=$2, done=$3, plan=$4, next_plan=$5, steps=$6, course_done=$7, updated_at=now()
          where id=$1 returning ` + VISIT_FIELDS,
-        [id, date, String(body.done ?? current.done), String(body.plan ?? current.plan), String(body.nextPlan ?? current.nextPlan)],
+        [id, date, String(body.done ?? current.done), String(body.plan ?? current.plan), String(body.nextPlan ?? current.nextPlan),
+            body.steps === undefined && body.stepsText === undefined ? current.steps : visitSteps(body),
+            body.courseDone === undefined ? current.courseDone : visitDone(body)],
     );
     return json(res, 200, { visit: row });
 }

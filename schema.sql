@@ -86,3 +86,8 @@ create table if not exists visit_session (
 );
 
 create index if not exists visit_session_patient_idx on visit_session (patient_id, date desc);
+
+-- Clinical charting for a session: the standard steps picked in English, and
+-- whether the course of treatment is finished or the patient comes back.
+alter table visit_session add column if not exists steps text[] not null default '{}';
+alter table visit_session add column if not exists course_done boolean not null default false;

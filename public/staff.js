@@ -196,10 +196,22 @@ function moneyPanel() {
 
 /* ---------- patient follow-up ---------- */
 
+// Standard clinical steps, kept in English the way the dentist charts.
+const VISIT_STEPS = ['Access', 'Mechanical', 'Obturation', 'Restoration', 'Extraction', 'Crown', 'Scaling / Cleaning'];
+const ORDINALS = ['الأولى', 'التانية', 'التالتة', 'الرابعة', 'الخامسة', 'السادسة', 'السابعة', 'التامنة', 'التاسعة', 'العاشرة',
+    'الـ11', 'الـ12', 'الـ13', 'الـ14', 'الـ15', 'الـ16', 'الـ17', 'الـ18', 'الـ19', 'الـ20'];
+
+const sessionLabel = (n) => 'الجلسة ' + (ORDINALS[n - 1] || 'رقم ' + n);
+
+// Oldest first: the log reads as a course of treatment.
 function visitsOf(patientId) {
     return (data.visits || [])
         .filter((v) => v.patientId === patientId)
-        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+        .sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
+}
+
+function stepTags(steps) {
+    return (steps || []).map((s) => '<span class="step-tag">' + esc(s) + '</span>').join('');
 }
 
 function followPanel() {
@@ -207,11 +219,12 @@ function followPanel() {
     const patients = data.patients.filter((p) => !needle || p.name.includes(needle) || String(p.phone || '').includes(needle));
     const selected = patientOf(followPatientId);
     const visits = selected ? visitsOf(selected.id) : [];
+    const finished = visits.length ? visits[visits.length - 1].courseDone : false;
 
     return '<section class="panel">' +
         '<div class="panel-head"><h2 class="panel-title">متابعة المرضى</h2>' +
         (selected ? '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">جلسة جديدة</button>' : '') + '</div>' +
-        '<p class="hint">سجل جلسات لكل مريض: تاريخ الجلسة، اللي اتعمل فيها، خطة العلاج بعد الكشف، وخطة الجلسة الجاية.</p>' +
+        '<p class="hint">سجل جلسات لكل مريض بالترتيب: خطوات الجلسة بالإنجليزي، اللي اتعمل، خطة العلاج، والجلسة الجاية محتاجة إيه.</p>' +
         '<label class="field"><span>اختار المريض</span><input class="inp" id="follow-search" value="' + esc(followQ) + '" placeholder="اكتب اسم المريض أو الموبايل"></label>' +
         (patients.length
             ? '<div class="chips">' + patients.map((p) => {
@@ -221,15 +234,19 @@ function followPanel() {
             }).join('') + '</div>'
             : '<p class="empty">مفيش مريض بالاسم ده.</p>') +
         (selected
-            ? '<p class="label">' + esc(selected.name) + ' · ' + visits.length + ' جلسة مسجلة</p>' +
+            ? '<div class="row"><p class="label">' + esc(selected.name) + ' · ' + visits.length + ' جلسة</p>' +
+              (visits.length ? '<span class="badge ' + (finished ? 'b-confirmed' : 'b-new') + '">' + (finished ? 'العلاج خلص' : 'محتاج جلسة تانية') + '</span>' : '') + '</div>' +
               (visits.length
-                ? '<ul class="history">' + visits.map((v) =>
-                    '<li><div class="history-head"><span><bdi>' + dateLabel(v.date) + '</bdi> · ' + dayName(v.date) + '</span>' +
+                ? '<ul class="history">' + visits.map((v, i) =>
+                    '<li><div class="history-head"><span><b>' + sessionLabel(i + 1) + '</b> · <bdi>' + dateLabel(v.date) + '</bdi></span>' +
                     '<span class="row"><button class="btn sm" data-action="edit-visit" data-patient="' + selected.id + '" data-id="' + v.id + '">تعديل</button>' +
                     '<button class="btn sm danger" data-action="delete-visit" data-id="' + v.id + '">حذف</button></span></div>' +
+                    ((v.steps || []).length ? '<p class="steps">' + stepTags(v.steps) + '</p>' : '') +
                     (v.done ? '<p class="note"><b>اللي اتعمل: </b>' + esc(v.done) + '</p>' : '') +
                     (v.plan ? '<p class="note"><b>خطة العلاج: </b>' + esc(v.plan) + '</p>' : '') +
-                    (v.nextPlan ? '<p class="note"><b>الجلسة الجاية: </b>' + esc(v.nextPlan) + '</p>' : '') +
+                    (v.courseDone
+                        ? '<p class="note"><b>الجلسة الجاية: </b>العلاج خلص، مش محتاج جلسة تانية</p>'
+                        : (v.nextPlan ? '<p class="note"><b>الجلسة الجاية: </b>' + esc(v.nextPlan) + '</p>' : '<p class="note"><b>الجلسة الجاية: </b>لسه محتاج جلسة تانية</p>')) +
                     '</li>').join('') + '</ul>'
                 : '<div class="empty"><p>مفيش جلسات مسجلة للمريض ده لسه.</p>' +
                   '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">سجّل أول جلسة</button></div>')
@@ -240,14 +257,20 @@ function followPanel() {
 function visitSheet(patientId, visitId) {
     const p = patientOf(patientId);
     const v = visitId ? (data.visits || []).find((x) => x.id === visitId) : null;
+    const picked = (v && v.steps) || [];
     openSheet('<div class="sheet-top"><div><p class="sheet-title">' + (v ? 'تعديل الجلسة' : 'جلسة جديدة') + '</p>' +
-        '<p class="sheet-sub">' + esc(p ? p.name : '') + '</p></div>' +
+        '<p class="sheet-sub">' + esc(p ? p.name : '') + ' · ' + sessionLabel((visitsOf(patientId).length || 0) + (v ? 0 : 1)) + '</p></div>' +
         '<button class="close" data-action="close-sheet" aria-label="إغلاق">✕</button></div>' +
         '<form class="form" data-form="visit" data-id="' + (v ? v.id : '') + '" data-patient="' + patientId + '">' +
         '<label class="field"><span>تاريخ الجلسة</span><input class="inp" type="date" name="date" value="' + (v ? v.date : todayIso()) + '" required></label>' +
-        '<label class="field"><span>اللي اتعمل في الجلسة</span><textarea class="inp" name="done" rows="3" placeholder="مثال: حشو ضرس 6 علوي، تخدير موضعي">' + esc(v ? v.done : '') + '</textarea></label>' +
-        '<label class="field"><span>خطة العلاج (بعد الكشف)</span><textarea class="inp" name="plan" rows="3" placeholder="مثال: حشو 3 ضروس + تنظيف جير">' + esc(v ? v.plan : '') + '</textarea></label>' +
-        '<label class="field"><span>خطة الجلسة الجاية</span><textarea class="inp" name="nextPlan" rows="3" placeholder="مثال: حشو الضرس اللي جنبه + مراجعة">' + esc(v ? v.nextPlan : '') + '</textarea></label>' +
+        '<div class="field"><span>خطوات الجلسة (بالإنجليزي)</span><div class="chips">' +
+        VISIT_STEPS.map((st) => '<button type="button" class="chip' + (picked.includes(st) ? ' on' : '') + '" data-action="toggle-step" data-step="' + esc(st) + '">' + esc(st) + '</button>').join('') +
+        '</div><input type="hidden" name="steps" value="' + esc(picked.filter((x) => VISIT_STEPS.includes(x)).join(',')) + '">' +
+        '<input class="inp" name="stepsText" placeholder="أو اكتب خطوة تانية بنفسك" value="' + esc(picked.filter((x) => !VISIT_STEPS.includes(x)).join(', ')) + '"></div>' +
+        '<label class="field"><span>اللي اتعمل في الجلسة (تفاصيل)</span><textarea class="inp" name="done" rows="2" placeholder="مثال: ضرس 6 علوي، تخدير موضعي">' + esc(v ? v.done : '') + '</textarea></label>' +
+        '<label class="field"><span>خطة العلاج (بعد الكشف)</span><textarea class="inp" name="plan" rows="2" placeholder="مثال: علاج عصب + حشو + تاج">' + esc(v ? v.plan : '') + '</textarea></label>' +
+        '<label class="field"><span>الجلسة الجاية محتاجة إيه</span><textarea class="inp" name="nextPlan" rows="2" placeholder="مثال: Obturation + Restoration">' + esc(v ? v.nextPlan : '') + '</textarea></label>' +
+        '<label class="checkline"><input type="checkbox" name="courseDone"' + (v && v.courseDone ? ' checked' : '') + '> <span>العلاج خلص، مش محتاج جلسة تانية</span></label>' +
         '<p class="error" data-role="error" hidden></p>' +
         '<div class="row"><button class="btn gold" type="submit">حفظ الجلسة</button>' +
         '<button class="btn" type="button" data-action="close-sheet">إلغاء</button>' +
@@ -413,6 +436,13 @@ document.addEventListener('click', async (event) => {
         else if (action === 'new-patient') newPatientSheet();
         else if (action === 'pick-patient') { followPatientId = el.dataset.patient; render(); }
         else if (action === 'new-visit') visitSheet(el.dataset.patient);
+        else if (action === 'toggle-step') {
+            el.classList.toggle('on');
+            const form = el.closest('form');
+            const box = form.querySelector('input[name="steps"]');
+            const on = Array.from(form.querySelectorAll('.chip.on[data-step]')).map((c) => c.dataset.step);
+            box.value = on.join(',');
+        }
         else if (action === 'edit-visit') visitSheet(el.dataset.patient, el.dataset.id);
         else if (action === 'delete-visit') {
             await api('/api/visits/' + el.dataset.id, 'DELETE');
