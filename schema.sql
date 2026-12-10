@@ -91,3 +91,21 @@ create index if not exists visit_session_patient_idx on visit_session (patient_i
 -- whether the course of treatment is finished or the patient comes back.
 alter table visit_session add column if not exists steps text[] not null default '{}';
 alter table visit_session add column if not exists course_done boolean not null default false;
+
+-- Patient X-rays: the bytes live in the database, so they are only reachable
+-- through an authenticated request, never a public file URL.
+create table if not exists xray_image (
+    id         uuid primary key default gen_random_uuid(),
+    patient_id uuid not null references patient (id) on delete cascade,
+    filename   text not null default '',
+    mime       text not null default 'image/jpeg',
+    byte_size  integer not null default 0,
+    data       bytea not null,
+    note       text not null default '',
+    created_at timestamptz not null default now()
+);
+
+create index if not exists xray_patient_idx on xray_image (patient_id, created_at desc);
+
+-- Per-clinic token the bridge program on the clinic PC posts new X-rays with.
+alter table clinic_settings add column if not exists ingest_token text;

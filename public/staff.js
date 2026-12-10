@@ -249,9 +249,49 @@ function followPanel() {
                         : (v.nextPlan ? '<p class="note"><b>الجلسة الجاية: </b>' + esc(v.nextPlan) + '</p>' : '<p class="note"><b>الجلسة الجاية: </b>لسه محتاج جلسة تانية</p>')) +
                     '</li>').join('') + '</ul>'
                 : '<div class="empty"><p>مفيش جلسات مسجلة للمريض ده لسه.</p>' +
-                  '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">سجّل أول جلسة</button></div>')
+                  '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">سجّل أول جلسة</button></div>') +
+              xrayBlock(selected)
             : '<p class="empty">اختار مريض من فوق عشان تشوف سجل جلساته.</p>') +
         '</section>';
+}
+
+function xrayBlock(patient) {
+    const images = (data.xrays || []).filter((x) => x.patientId === patient.id);
+    return '<div class="xray-box"><p class="label">أشعة المريض</p>' +
+        '<label class="drop" id="xray-drop" data-patient="' + patient.id + '">' +
+        '<input type="file" id="xray-file" accept="image/*,application/dicom,.dcm" multiple hidden>' +
+        '<b>اسحب صورة الأشعة هنا</b><span class="hint">أو اضغط للاختيار من الجهاز · JPEG / PNG من Nanopix أو DICOM</span></label>' +
+        (images.length
+            ? '<div class="xray-grid">' + images.map((x) => {
+                const isImage = String(x.mime || '').startsWith('image/');
+                return '<div class="xray">' +
+                    (isImage
+                        ? '<a href="/api/xrays/' + x.id + '" target="_blank" rel="noopener"><img src="/api/xrays/' + x.id + '" alt="أشعة ' + esc(x.date) + '" loading="lazy"></a>'
+                        : '<a class="file" href="/api/xrays/' + x.id + '" target="_blank" rel="noopener">' + esc(x.filename || 'DICOM') + '</a>') +
+                    '<span>' + esc(x.date) + (x.byteSize ? ' · ' + Math.max(1, Math.round(Number(x.byteSize) / 1024)) + ' KB' : '') + '</span>' +
+                    '<button class="btn sm danger" data-action="delete-xray" data-id="' + x.id + '">حذف</button>' +
+                    '</div>';
+            }).join('') + '</div>'
+            : '<p class="hint">مفيش أشعة مرفوعة للمريض ده.</p>') +
+        '</div>';
+}
+
+async function uploadXrays(files, patientId) {
+    for (const file of Array.from(files || [])) {
+        if (!file) continue;
+        const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+        await api('/api/patients/' + patientId + '/xrays', 'POST', {
+            filename: file.name,
+            mime: file.type || 'application/octet-stream',
+            dataBase64: dataUrl,
+        });
+    }
+    await load();
 }
 
 function visitSheet(patientId, visitId) {
@@ -410,6 +450,11 @@ function settingsPanel() {
         '<p class="label">أسعار الخدمات</p><div class="prices">' +
         services.map((n) => '<div class="price-row"><span>' + esc(n) + '</span><input class="inp" inputmode="numeric" data-action="price" data-service="' + esc(n) + '" value="' + Number(data.prices[n] || 0) + '"></div>').join('') +
         '</div><p class="hint">تغيير السعر بيسري على الحجوزات الجديدة، والحجوزات القديمة بتفضل بسعرها.</p>' +
+        '<p class="label">ربط برنامج الأشعة (Nanopix) بالعيادة</p>' +
+        '<p class="hint">التوكن ده بيخلي البرنامج اللي على جهاز الكلينيك يرفع الأشعة للمريض لوحده. متديهوش لحد، ولو اتسرب دوس تجديد.</p>' +
+        '<div class="two"><input class="inp" id="ingest-token" value="' + esc(s.ingestToken || '') + '" readonly>' +
+        '<button class="btn" type="button" data-action="copy-token">انسخ التوكن</button></div>' +
+        '<button class="btn sm" type="button" data-action="rotate-token">جدّد التوكن</button>' +
         '<p class="error" data-role="error" hidden></p>' +
         '<button class="btn gold wide" type="submit">حفظ البيانات</button></form></section>';
 }
@@ -444,6 +489,23 @@ document.addEventListener('click', async (event) => {
             box.value = on.join(',');
         }
         else if (action === 'edit-visit') visitSheet(el.dataset.patient, el.dataset.id);
+        else if (action === 'copy-token') {
+            const box = document.getElementById('ingest-token');
+            try {
+                await navigator.clipboard.writeText(box.value);
+                el.textContent = 'اتنسخ';
+            } catch (error) { showError('مقدرتش أنسخ. حدد التوكن وانسخه بإيدك.'); }
+        }
+        else if (action === 'rotate-token') {
+            if (!window.confirm('تجديد التوكن هيوقف برنامج الأشعة لحد ما تحدثه بالتوكن الجديد. تكمل؟')) return;
+            const payload = await api('/api/settings/rotate-token', 'POST', {});
+            data.settings.ingestToken = payload.ingestToken;
+            render();
+        }
+        else if (action === 'delete-xray') {
+            await api('/api/xrays/' + el.dataset.id, 'DELETE');
+            await load();
+        }
         else if (action === 'delete-visit') {
             await api('/api/visits/' + el.dataset.id, 'DELETE');
             closeSheet();
@@ -481,6 +543,13 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('change', async (event) => {
     const el = event.target;
+    if (el.id === 'xray-file') {
+        const drop = document.getElementById('xray-drop');
+        try {
+            if (drop && el.files && el.files.length) await uploadXrays(el.files, drop.dataset.patient);
+        } catch (error) { showError(error.message); }
+        return;
+    }
     if (el.dataset.action === 'price') {
         try {
             await api('/api/prices', 'PUT', { service: el.dataset.service, price: Number(el.value) });
@@ -531,6 +600,26 @@ document.addEventListener('submit', async (event) => {
     } catch (error) {
         if (errorBox) { errorBox.textContent = error.message; errorBox.hidden = false; }
     }
+});
+
+document.addEventListener('dragover', (event) => {
+    const drop = event.target.closest && event.target.closest('#xray-drop');
+    if (!drop) return;
+    event.preventDefault();
+    drop.classList.add('over');
+});
+document.addEventListener('dragleave', (event) => {
+    const drop = event.target.closest && event.target.closest('#xray-drop');
+    if (drop) drop.classList.remove('over');
+});
+document.addEventListener('drop', async (event) => {
+    const drop = event.target.closest && event.target.closest('#xray-drop');
+    if (!drop) return;
+    event.preventDefault();
+    drop.classList.remove('over');
+    try {
+        await uploadXrays(event.dataTransfer.files, drop.dataset.patient);
+    } catch (error) { showError(error.message); }
 });
 
 function showError(message) { window.alert(message); }

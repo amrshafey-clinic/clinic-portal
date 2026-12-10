@@ -119,6 +119,15 @@ async function clinicSettings() {
     return row || { name: '', doctor: '', phone: '', address: '' };
 }
 
+// The ingest token is for staff screens only: it must never reach the public page.
+async function ingestToken() {
+    const row = await db.one('select ingest_token from clinic_settings where id = 1');
+    if (row && row.ingest_token) return row.ingest_token;
+    const token = 'cl_' + crypto.randomBytes(24).toString('hex');
+    await db.query('update clinic_settings set ingest_token = $1 where id = 1', [token]);
+    return token;
+}
+
 async function state(res) {
     const patients = await db.all('select id, name, address, phone, age, notes from patient order by created_at');
     const bookings = await db.all(
@@ -131,9 +140,15 @@ async function state(res) {
                 done, plan, next_plan as "nextPlan", steps, course_done as "courseDone"
          from visit_session order by date asc, created_at asc`,
     );
+    const xrays = await db.all(
+        `select id, patient_id as "patientId", filename, mime, byte_size as "byteSize",
+                note, to_char(created_at, 'YYYY-MM-DD') as date, created_at as "createdAt"
+         from xray_image order by created_at desc`,
+    );
     const prices = {};
     (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
-    return json(res, 200, { patients, bookings, visits, prices, settings: await clinicSettings() });
+    const settings = { ...(await clinicSettings()), ingestToken: await ingestToken() };
+    return json(res, 200, { patients, bookings, visits, xrays, prices, settings });
 }
 
 const dayOf = (iso) => {
@@ -164,6 +179,7 @@ async function createBooking(req, res, publicBooking) {
     const status = publicBooking ? 'new' : (STATUSES.includes(body.status) ? body.status : 'confirmed');
 
     let patientId = body.patientId || null;
+    let createdPatient = false;
     if (patientId) {
         const exists = await db.one('select id from patient where id = $1', [patientId]);
         if (!exists) return bad(res, 404, 'المريض مش موجود.');
@@ -174,6 +190,7 @@ async function createBooking(req, res, publicBooking) {
             [name, address, phone, age, notes],
         );
         patientId = row.id;
+        createdPatient = true;
     }
 
     try {
@@ -185,7 +202,12 @@ async function createBooking(req, res, publicBooking) {
         );
         return json(res, 201, { booking, patientId });
     } catch (error) {
-        if (String(error.message).includes('booking_slot_live_idx')) return bad(res, 409, 'الميعاد ده اتحجز. اختار ميعاد تاني.');
+        if (String(error.message).includes('booking_slot_live_idx')) {
+            // A brand new patient is rolled back with the booking that failed,
+            // so a taken slot never leaves an empty patient in the register.
+            if (createdPatient) await db.query('delete from patient where id = $1', [patientId]);
+            return bad(res, 409, 'الميعاد ده اتحجز. اختار ميعاد تاني.');
+        }
         throw error;
     }
 }
@@ -272,6 +294,83 @@ async function updateVisit(req, res, id) {
     return json(res, 200, { visit: row });
 }
 
+/* ---------- patient X-rays ---------- */
+
+const XRAY_MAX = 12 * 1024 * 1024;
+
+function decodeImage(body) {
+    const raw = String(body.dataBase64 || '').replace(/^data:[^,]*,/, '').replace(/\s/g, '');
+    if (!raw) return null;
+    const buffer = Buffer.from(raw, 'base64');
+    return buffer.length ? buffer : null;
+}
+
+async function saveXray(res, patientId, body) {
+    const buffer = decodeImage(body);
+    if (!buffer) return bad(res, 400, 'مفيش صورة في الطلب.');
+    if (buffer.length > XRAY_MAX) return bad(res, 413, 'الصورة أكبر من 12 ميجا.');
+    const patient = await db.one('select id from patient where id = $1', [patientId]);
+    if (!patient) return bad(res, 404, 'المريض مش موجود.');
+    const mime = String(body.mime || 'image/jpeg').toLowerCase();
+    const row = await db.one(
+        `insert into xray_image (patient_id, filename, mime, byte_size, data, note)
+         values ($1,$2,$3,$4,$5,$6)
+         returning id, patient_id as "patientId", filename, mime, byte_size as "byteSize", note,
+                   to_char(created_at, 'YYYY-MM-DD') as date`,
+        [patientId, String(body.filename || 'xray').slice(0, 200), mime, buffer.length, buffer, String(body.note || '').slice(0, 300)],
+    );
+    return json(res, 201, { xray: row });
+}
+
+async function addXray(req, res, patientId) {
+    const body = await readBody(req, 20_000_000);
+    return await saveXray(res, patientId, body);
+}
+
+// Images are streamed only to a logged-in staff session (or the clinic token),
+// so an X-ray has no public URL that works on its own.
+async function sendXray(res, id) {
+    const row = await db.one('select mime, data from xray_image where id = $1', [id]);
+    if (!row) return bad(res, 404, 'الصورة مش موجودة.');
+    res.writeHead(200, {
+        'Content-Type': row.mime || 'application/octet-stream',
+        'Content-Length': row.data.length,
+        'Cache-Control': 'private, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'inline; filename="xray-' + id + '"',
+    });
+    res.end(row.data);
+}
+
+async function tokenOk(req) {
+    const given = String(req.headers['x-clinic-token'] || '').trim();
+    if (!given) return false;
+    const expected = await db.one('select ingest_token from clinic_settings where id = 1');
+    const value = expected && expected.ingest_token;
+    if (!value) return false;
+    const a = Buffer.from(given);
+    const b = Buffer.from(value);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Entry point for the bridge program on the clinic PC: token + a patient
+// (by id, or by phone, or by exact name) and the exported image.
+async function ingestXray(req, res) {
+    if (!(await tokenOk(req))) return bad(res, 401, 'توكن العيادة غلط.');
+    const body = await readBody(req, 20_000_000);
+    let patientId = String(body.patientId || '').trim();
+    if (!patientId) {
+        const phone = String(body.phone || '').replace(/\D/g, '');
+        const name = String(body.name || '').trim();
+        let found = null;
+        if (phone) found = await db.one("select id from patient where regexp_replace(phone, '\\D', '', 'g') = $1 order by created_at desc limit 1", [phone]);
+        if (!found && name) found = await db.one('select id from patient where name = $1 order by created_at desc limit 1', [name]);
+        if (!found) return bad(res, 404, 'مفيش مريض مطابق للبيانات دي.');
+        patientId = found.id;
+    }
+    return await saveXray(res, patientId, body);
+}
+
 async function publicConfig(res) {
     const services = await db.all('select name, price from service order by name');
     return json(res, 200, { services, slots: SLOTS, clinic: await clinicSettings() });
@@ -317,6 +416,12 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'GET' && p === '/api/public/config') return await publicConfig(res);
         if (req.method === 'GET' && p === '/api/public/slots') return await publicSlots(req, res, url);
         if (req.method === 'POST' && p === '/api/public/book') return await createBooking(req, res, true);
+        if (req.method === 'POST' && p === '/api/ingest/xray') return await ingestXray(req, res);
+        if (req.method === 'GET' && /^\/api\/xrays\/[\w-]+$/.test(p)) {
+            const user = await currentUser(req);
+            if (!user && !(await tokenOk(req))) return bad(res, 401, 'مش مسجل دخول.');
+            return await sendXray(res, p.split('/')[3]);
+        }
         if (req.method === 'POST' && p === '/api/login') return await login(req, res);
         if (req.method === 'GET' && p === '/api/me') {
             const user = await currentUser(req);
@@ -349,6 +454,18 @@ const server = http.createServer(async (req, res) => {
         if (bookingMatch && req.method === 'DELETE') {
             await db.query('delete from booking where id = $1', [bookingMatch[1]]);
             return json(res, 200, { ok: true });
+        }
+        const patientXrayMatch = p.match(/^\/api\/patients\/([\w-]+)\/xrays$/);
+        if (patientXrayMatch && req.method === 'POST') return await addXray(req, res, patientXrayMatch[1]);
+        const xrayMatch = p.match(/^\/api\/xrays\/([\w-]+)$/);
+        if (xrayMatch && req.method === 'DELETE') {
+            await db.query('delete from xray_image where id = $1', [xrayMatch[1]]);
+            return json(res, 200, { ok: true });
+        }
+        if (req.method === 'POST' && p === '/api/settings/rotate-token') {
+            const token = 'cl_' + crypto.randomBytes(24).toString('hex');
+            await db.query('update clinic_settings set ingest_token = $1 where id = 1', [token]);
+            return json(res, 200, { ingestToken: token });
         }
         if (req.method === 'POST' && p === '/api/visits') return await createVisit(req, res);
         const visitMatch = p.match(/^\/api\/visits\/([\w-]+)$/);
