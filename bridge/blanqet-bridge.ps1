@@ -10,15 +10,16 @@
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$root      = $PSScriptRoot
+$root = $PSScriptRoot
 if (-not $root) { $root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
-$cfgPath   = Join-Path $root 'config.ini'
-$logPath   = Join-Path $root 'bridge.log'
-$sentPath  = Join-Path $root 'sent.txt'
+$cfgPath  = Join-Path $root 'config.ini'
+$logPath  = Join-Path $root 'bridge.log'
+$sentPath = Join-Path $root 'sent.txt'
 
 $sent = @{}
 $pending = @{}
 $maxBytes = 11.5MB
+$imageExt = @('.jpg', '.jpeg', '.png', '.bmp')
 
 function Log([string]$message) {
     $line = '{0}  {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $message
@@ -63,6 +64,60 @@ function Ask-Text([string]$prompt, [string]$title) {
     return [Microsoft.VisualBasic.Interaction]::InputBox($prompt, $title, '')
 }
 
+# ---------------------------------------------------------------------
+#  Look for the Nanopix folder by itself, so nobody has to guess it.
+#  Only a folder whose name or path mentions Nanopix is trusted.
+# ---------------------------------------------------------------------
+function Find-NanopixFolder {
+    $roots = New-Object System.Collections.ArrayList
+    foreach ($special in @('MyDocuments', 'MyPictures', 'CommonDocuments', 'LocalApplicationData', 'ApplicationData', 'ProgramFiles', 'ProgramFilesX86')) {
+        try {
+            $p = [Environment]::GetFolderPath($special)
+            if ($p -and (Test-Path -LiteralPath $p)) { [void]$roots.Add($p) }
+        } catch { }
+    }
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        try {
+            $p = $drive.Root
+            if ($p -and (Test-Path -LiteralPath $p)) { [void]$roots.Add($p) }
+        } catch { }
+    }
+
+    $seen = @{}
+    $found = New-Object System.Collections.ArrayList
+    foreach ($rootPath in $roots) {
+        try {
+            $dirs = @(Get-ChildItem -LiteralPath $rootPath -Directory -Depth 2 -Filter '*anopix*' -ErrorAction SilentlyContinue)
+            foreach ($dir in $dirs) {
+                if (-not $seen.ContainsKey($dir.FullName)) {
+                    $seen[$dir.FullName] = $true
+                    [void]$found.Add($dir.FullName)
+                }
+            }
+        } catch { }
+    }
+    if ($found.Count -eq 0) { return $null }
+
+    $best = $null
+    $bestTime = [datetime]::MinValue
+    foreach ($folder in $found) {
+        try {
+            $images = @(Get-ChildItem -LiteralPath $folder -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |
+                Where-Object { $imageExt -contains $_.Extension.ToLower() })
+        } catch { $images = @() }
+        $newest = [datetime]::MinValue
+        foreach ($img in $images) { if ($img.LastWriteTimeUtc -gt $newest) { $newest = $img.LastWriteTimeUtc } }
+        # a folder that already holds X-rays beats one that is empty
+        $score = $newest
+        if ($images.Count -eq 0) { $score = [datetime]::MinValue }
+        if ($best -eq $null -or $score -gt $bestTime) {
+            $best = $folder
+            $bestTime = $score
+        }
+    }
+    return $best
+}
+
 function Load-Sent {
     if (Test-Path -LiteralPath $sentPath) {
         foreach ($line in (Get-Content -LiteralPath $sentPath -Encoding UTF8)) {
@@ -98,8 +153,7 @@ function Send-Xray($cfg, $file) {
     $body  = [System.Text.Encoding]::UTF8.GetBytes($json)
     $url   = $cfg['PortalUrl'].TrimEnd('/') + '/api/ingest/xray'
     $heads = @{ 'X-Clinic-Token' = $cfg['Token'] }
-    $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $heads -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 180
-    return $reply
+    return Invoke-RestMethod -Uri $url -Method Post -Headers $heads -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 180
 }
 
 # ---------------------------------------------------------------------
@@ -124,16 +178,24 @@ if (-not $cfg['Token'] -or $cfg['Token'].Trim().Length -eq 0) {
 }
 
 if (-not $cfg['WatchFolder'] -or -not (Test-Path -LiteralPath $cfg['WatchFolder'])) {
-    Log 'اختار فولدر الصور بتاع برنامج الأشعة.'
-    $picked = Pick-Folder
-    if ($picked) {
-        $cfg['WatchFolder'] = $picked
+    Write-Host 'بدور على فولدر برنامج الأشعة لوحدي ...'
+    $auto = Find-NanopixFolder
+    if ($auto) {
+        $cfg['WatchFolder'] = $auto
         Save-Cfg $cfg
-        Log ('فولدر المتابعة: ' + $picked)
+        Log ('لقيت فولدر الأشعة لوحدي: ' + $auto)
     } else {
-        Log 'مفيش فولدر متحدد. البرنامج مش هيشتغل من غير الفولدر.'
-        Read-Host 'اضغط Enter للخروج'
-        exit 1
+        Log 'مقدرتش ألاقي فولدر Nanopix لوحده. اختاره بإيدك.'
+        $picked = Pick-Folder
+        if ($picked) {
+            $cfg['WatchFolder'] = $picked
+            Save-Cfg $cfg
+            Log ('فولدر المتابعة: ' + $picked)
+        } else {
+            Log 'مفيش فولدر متحدد. البرنامج مش هيشتغل من غير الفولدر.'
+            Read-Host 'اضغط Enter للخروج'
+            exit 1
+        }
     }
 }
 
@@ -146,20 +208,21 @@ Load-Sent
 Write-Host ''
 Write-Host '=============================================='
 Write-Host '  BlanQet X-ray bridge'
-Write-Host ('  folder: ' + $cfg['WatchFolder'])
-Write-Host ('  portal: ' + $cfg['PortalUrl'])
+Write-Host ('  FOLDER : ' + $cfg['WatchFolder'])
+Write-Host ('  PORTAL : ' + $cfg['PortalUrl'])
 Write-Host '  سيبه شغال. أي صورة جديدة هتطلع في ملف المريض.'
 Write-Host '=============================================='
 Write-Host ''
-Log 'البرنامج بدأ الشغل.'
+Log ('البرنامج بدأ الشغل. بيراقب: ' + $cfg['WatchFolder'])
 
 # ---------------------------------------------------------------------
-#  Watch loop
+#  Watch loop. Files are only marked as sent after the portal accepted
+#  them, so an image is never lost while the internet or the PC is down.
 # ---------------------------------------------------------------------
 while ($true) {
     try {
         $files = @(Get-ChildItem -LiteralPath $cfg['WatchFolder'] -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension.ToLower() -in @('.jpg', '.jpeg', '.png', '.bmp') })
+            Where-Object { $imageExt -contains $_.Extension.ToLower() })
 
         foreach ($file in $files) {
             if ($file.Name.StartsWith('~') -or $file.Name.StartsWith('.')) { continue }
@@ -192,7 +255,7 @@ while ($true) {
                 $sent[$key] = $true
                 Save-Sent
             } catch {
-                Log ('مقدرتش أبعت ' + $file.Name + ' - ' + $_.Exception.Message + ' - هحاول تاني.')
+                Log ('مقدرتش أبعت ' + $file.Name + ' - ' + $_.Exception.Message + ' - هحاول تاني لحد ما الشبكة ترجع.')
             }
             $pending.Remove($file.FullName)
         }
