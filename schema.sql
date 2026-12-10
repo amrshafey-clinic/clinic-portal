@@ -71,3 +71,18 @@ create unique index if not exists booking_slot_live_idx
 
 -- Optional: keep sessions tidy.
 create index if not exists session_expiry_idx on session (expires_at);
+
+-- Patient follow-up: one row per visit session, so the clinic keeps a running
+-- log for each patient across visits instead of one free-text note.
+create table if not exists visit_session (
+    id         uuid primary key default gen_random_uuid(),
+    patient_id uuid not null references patient (id) on delete cascade,
+    date       date not null,
+    done       text not null default '',
+    plan       text not null default '',
+    next_plan  text not null default '',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create index if not exists visit_session_patient_idx on visit_session (patient_id, date desc);

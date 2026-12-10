@@ -3,13 +3,15 @@ const STATUSES = ['new', 'confirmed', 'arrived', 'done', 'noshow', 'cancelled'];
 const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const SLOTS = ['15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
 
-let data = { patients: [], bookings: [], prices: {} };
+let data = { patients: [], bookings: [], visits: [], prices: {} };
 let tab = 'register';
 let q = '';
 let dateFilter = 'all';
 let statusFilter = 'all';
 let weekOffset = 0;
 let selectedDay = '';
+let followPatientId = '';
+let followQ = '';
 let sheet = null;
 let notice = '';
 
@@ -176,6 +178,67 @@ function moneyPanel() {
         '</div></section>';
 }
 
+/* ---------- patient follow-up ---------- */
+
+function visitsOf(patientId) {
+    return (data.visits || [])
+        .filter((v) => v.patientId === patientId)
+        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+function followPanel() {
+    const needle = followQ.trim();
+    const patients = data.patients.filter((p) => !needle || p.name.includes(needle) || String(p.phone || '').includes(needle));
+    const selected = patientOf(followPatientId);
+    const visits = selected ? visitsOf(selected.id) : [];
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><h2 class="panel-title">متابعة المرضى</h2>' +
+        (selected ? '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">جلسة جديدة</button>' : '') + '</div>' +
+        '<p class="hint">سجل جلسات لكل مريض: تاريخ الجلسة، اللي اتعمل فيها، خطة العلاج بعد الكشف، وخطة الجلسة الجاية.</p>' +
+        '<label class="field"><span>اختار المريض</span><input class="inp" id="follow-search" value="' + esc(followQ) + '" placeholder="اكتب اسم المريض أو الموبايل"></label>' +
+        (patients.length
+            ? '<div class="chips">' + patients.map((p) => {
+                const n = visitsOf(p.id).length;
+                return '<button class="chip' + (p.id === followPatientId ? ' on' : '') + '" data-action="pick-patient" data-patient="' + p.id + '">' +
+                    esc(p.name) + (n ? ' · ' + n : '') + '</button>';
+            }).join('') + '</div>'
+            : '<p class="empty">مفيش مريض بالاسم ده.</p>') +
+        (selected
+            ? '<p class="label">' + esc(selected.name) + ' · ' + visits.length + ' جلسة مسجلة</p>' +
+              (visits.length
+                ? '<ul class="history">' + visits.map((v) =>
+                    '<li><div class="history-head"><span><bdi>' + dateLabel(v.date) + '</bdi> · ' + dayName(v.date) + '</span>' +
+                    '<span class="row"><button class="btn sm" data-action="edit-visit" data-patient="' + selected.id + '" data-id="' + v.id + '">تعديل</button>' +
+                    '<button class="btn sm danger" data-action="delete-visit" data-id="' + v.id + '">حذف</button></span></div>' +
+                    (v.done ? '<p class="note"><b>اللي اتعمل: </b>' + esc(v.done) + '</p>' : '') +
+                    (v.plan ? '<p class="note"><b>خطة العلاج: </b>' + esc(v.plan) + '</p>' : '') +
+                    (v.nextPlan ? '<p class="note"><b>الجلسة الجاية: </b>' + esc(v.nextPlan) + '</p>' : '') +
+                    '</li>').join('') + '</ul>'
+                : '<div class="empty"><p>مفيش جلسات مسجلة للمريض ده لسه.</p>' +
+                  '<button class="btn sm gold" data-action="new-visit" data-patient="' + selected.id + '">سجّل أول جلسة</button></div>')
+            : '<p class="empty">اختار مريض من فوق عشان تشوف سجل جلساته.</p>') +
+        '</section>';
+}
+
+function visitSheet(patientId, visitId) {
+    const p = patientOf(patientId);
+    const v = visitId ? (data.visits || []).find((x) => x.id === visitId) : null;
+    openSheet('<div class="sheet-top"><div><p class="sheet-title">' + (v ? 'تعديل الجلسة' : 'جلسة جديدة') + '</p>' +
+        '<p class="sheet-sub">' + esc(p ? p.name : '') + '</p></div>' +
+        '<button class="close" data-action="close-sheet" aria-label="إغلاق">✕</button></div>' +
+        '<form class="form" data-form="visit" data-id="' + (v ? v.id : '') + '" data-patient="' + patientId + '">' +
+        '<label class="field"><span>تاريخ الجلسة</span><input class="inp" type="date" name="date" value="' + (v ? v.date : todayIso()) + '" required></label>' +
+        '<label class="field"><span>اللي اتعمل في الجلسة</span><textarea class="inp" name="done" rows="3" placeholder="مثال: حشو ضرس 6 علوي، تخدير موضعي">' + esc(v ? v.done : '') + '</textarea></label>' +
+        '<label class="field"><span>خطة العلاج (بعد الكشف)</span><textarea class="inp" name="plan" rows="3" placeholder="مثال: حشو 3 ضروس + تنظيف جير">' + esc(v ? v.plan : '') + '</textarea></label>' +
+        '<label class="field"><span>خطة الجلسة الجاية</span><textarea class="inp" name="nextPlan" rows="3" placeholder="مثال: حشو الضرس اللي جنبه + مراجعة">' + esc(v ? v.nextPlan : '') + '</textarea></label>' +
+        '<p class="error" data-role="error" hidden></p>' +
+        '<div class="row"><button class="btn gold" type="submit">حفظ الجلسة</button>' +
+        '<button class="btn" type="button" data-action="close-sheet">إلغاء</button>' +
+        (v ? '<button class="btn danger" type="button" data-action="delete-visit" data-id="' + v.id + '">حذف الجلسة</button>' : '') +
+        '</div></form>');
+}
+
 function render() {
     document.title = (((data.settings || {}).name) || 'العيادة') + ' · سجل المرضى';
     const today = todayIso();
@@ -190,12 +253,14 @@ function render() {
         '<div><b>' + pending + '</b><span>طلبات جديدة</span></div>' +
         '<div><b>' + data.patients.length + '</b><span>إجمالي المرضى</span></div></div></header>' +
         '<nav class="tabs">' +
-        [['register', 'السجل'], ['schedule', 'المواعيد'], ['money', 'الحسابات'], ['settings', 'الإعدادات'], ['logout', 'خروج']].map(([v, l]) =>
+        [['register', 'السجل'], ['schedule', 'المواعيد'], ['money', 'الحسابات'], ['follow', 'متابعة المرضى'], ['settings', 'الإعدادات'], ['logout', 'خروج']].map(([v, l]) =>
             '<button class="tab' + (tab === v ? ' on' : '') + '" data-action="tab" data-tab="' + v + '">' + l + '</button>').join('') +
         '</nav>' +
-        (tab === 'register' ? registerPanel() : tab === 'schedule' ? schedulePanel() : tab === 'money' ? moneyPanel() : tab === 'settings' ? settingsPanel() : '');
+        (tab === 'register' ? registerPanel() : tab === 'schedule' ? schedulePanel() : tab === 'money' ? moneyPanel() : tab === 'follow' ? followPanel() : tab === 'settings' ? settingsPanel() : '');
     const search = document.getElementById('search');
     if (search && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
+    const followSearch = document.getElementById('follow-search');
+    if (followSearch && followQ) { followSearch.focus(); followSearch.setSelectionRange(followQ.length, followQ.length); }
 }
 
 /* ---------- sheet ---------- */
@@ -330,6 +395,14 @@ document.addEventListener('click', async (event) => {
         else if (action === 'status-filter') { statusFilter = el.dataset.value; render(); }
         else if (action === 'clear-filters') { q = ''; dateFilter = 'all'; statusFilter = 'all'; render(); }
         else if (action === 'new-patient') newPatientSheet();
+        else if (action === 'pick-patient') { followPatientId = el.dataset.patient; render(); }
+        else if (action === 'new-visit') visitSheet(el.dataset.patient);
+        else if (action === 'edit-visit') visitSheet(el.dataset.patient, el.dataset.id);
+        else if (action === 'delete-visit') {
+            await api('/api/visits/' + el.dataset.id, 'DELETE');
+            closeSheet();
+            await load();
+        }
         else if (action === 'open-file') patientFileSheet(el.dataset.patient);
         else if (action === 'edit-patient') patientFileSheet(el.dataset.patient, true);
         else if (action === 'cancel-edit-patient') patientFileSheet(el.dataset.patient, false);
@@ -357,6 +430,7 @@ document.addEventListener('click', async (event) => {
 
 document.addEventListener('input', (event) => {
     if (event.target.id === 'search') { q = event.target.value; render(); }
+    if (event.target.id === 'follow-search') { followQ = event.target.value; render(); }
 });
 
 document.addEventListener('change', async (event) => {
@@ -399,6 +473,12 @@ document.addEventListener('submit', async (event) => {
             return;
         } else if (form.dataset.form === 'new') {
             await api('/api/bookings', 'POST', values);
+            closeSheet();
+            await load();
+        } else if (form.dataset.form === 'visit') {
+            const patientId = form.dataset.patient;
+            if (form.dataset.id) await api('/api/visits/' + form.dataset.id, 'PATCH', values);
+            else await api('/api/visits', 'POST', { ...values, patientId });
             closeSheet();
             await load();
         }

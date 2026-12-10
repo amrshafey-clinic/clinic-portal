@@ -126,9 +126,14 @@ async function state(res) {
                 b.day, b.time, b.status, b.plan, b.price, b.paid, b.source
          from booking b order by b.date desc, b.time desc`,
     );
+    const visits = await db.all(
+        `select id, patient_id as "patientId", to_char(date, 'YYYY-MM-DD') as date,
+                done, plan, next_plan as "nextPlan"
+         from visit_session order by date desc, created_at desc`,
+    );
     const prices = {};
     (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
-    return json(res, 200, { patients, bookings, prices, settings: await clinicSettings() });
+    return json(res, 200, { patients, bookings, visits, prices, settings: await clinicSettings() });
 }
 
 const dayOf = (iso) => {
@@ -213,6 +218,46 @@ async function updateBooking(req, res, id) {
     }
 }
 
+/* ---------- patient follow-up (visit sessions) ---------- */
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const VISIT_FIELDS = 'id, patient_id as "patientId", to_char(date, \'YYYY-MM-DD\') as date, done, plan, next_plan as "nextPlan"';
+
+async function createVisit(req, res) {
+    const body = await readBody(req);
+    const patientId = String(body.patientId || '').trim();
+    const date = String(body.date || '').trim();
+    const done = String(body.done || '').trim();
+    const plan = String(body.plan || '').trim();
+    const nextPlan = String(body.nextPlan || '').trim();
+    if (!patientId) return bad(res, 400, 'اختار المريض الأول.');
+    if (!ISO_DATE.test(date)) return bad(res, 400, 'اختار تاريخ الجلسة.');
+    if (!done && !plan && !nextPlan) return bad(res, 400, 'اكتب اللي اتعمل في الجلسة أو خطة العلاج.');
+    const patient = await db.one('select id from patient where id = $1', [patientId]);
+    if (!patient) return bad(res, 404, 'المريض مش موجود.');
+    const row = await db.one(
+        `insert into visit_session (patient_id, date, done, plan, next_plan)
+         values ($1,$2,$3,$4,$5) returning ` + VISIT_FIELDS,
+        [patientId, date, done, plan, nextPlan],
+    );
+    return json(res, 201, { visit: row });
+}
+
+async function updateVisit(req, res, id) {
+    const body = await readBody(req);
+    // Same rule as bookings: read the date as text, never as a JS Date.
+    const current = await db.one('select ' + VISIT_FIELDS + ' from visit_session where id = $1', [id]);
+    if (!current) return bad(res, 404, 'الجلسة مش موجودة.');
+    const date = String(body.date || current.date).slice(0, 10);
+    if (!ISO_DATE.test(date)) return bad(res, 400, 'تاريخ الجلسة غير صحيح.');
+    const row = await db.one(
+        `update visit_session set date=$2, done=$3, plan=$4, next_plan=$5, updated_at=now()
+         where id=$1 returning ` + VISIT_FIELDS,
+        [id, date, String(body.done ?? current.done), String(body.plan ?? current.plan), String(body.nextPlan ?? current.nextPlan)],
+    );
+    return json(res, 200, { visit: row });
+}
+
 async function publicConfig(res) {
     const services = await db.all('select name, price from service order by name');
     return json(res, 200, { services, slots: SLOTS, clinic: await clinicSettings() });
@@ -289,6 +334,13 @@ const server = http.createServer(async (req, res) => {
         if (bookingMatch && req.method === 'PATCH') return await updateBooking(req, res, bookingMatch[1]);
         if (bookingMatch && req.method === 'DELETE') {
             await db.query('delete from booking where id = $1', [bookingMatch[1]]);
+            return json(res, 200, { ok: true });
+        }
+        if (req.method === 'POST' && p === '/api/visits') return await createVisit(req, res);
+        const visitMatch = p.match(/^\/api\/visits\/([\w-]+)$/);
+        if (visitMatch && req.method === 'PATCH') return await updateVisit(req, res, visitMatch[1]);
+        if (visitMatch && req.method === 'DELETE') {
+            await db.query('delete from visit_session where id = $1', [visitMatch[1]]);
             return json(res, 200, { ok: true });
         }
         const payMatch = p.match(/^\/api\/bookings\/([\w-]+)\/pay$/);
