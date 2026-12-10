@@ -513,6 +513,13 @@ function serveFile(res, file) {
 
 /* ---------- router ---------- */
 
+// Keep the free database awake while the app itself is awake. Render sleeps the
+// app after 15 idle minutes anyway, so this only runs during working hours and it
+// stops the "first request of the morning" slow resume.
+setInterval(() => {
+    db.query('select 1').catch(() => {});
+}, 4 * 60 * 1000);
+
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;

@@ -20,7 +20,7 @@ if (process.env.DATABASE_URL) {
         max: 3,
         // Close idle connections quickly so a free Neon database can scale to zero.
         idleTimeoutMillis: 10000,
-        connectionTimeoutMillis: 15000,
+        connectionTimeoutMillis: 20000,
     });
     // A free Neon database that has just woken up (or a stale idle socket) can
     // fail the first statement. Reads are safe to repeat, so they get one retry
@@ -33,8 +33,15 @@ if (process.env.DATABASE_URL) {
             if (!isRead(text)) throw error;
             const message = String((error && error.message) || '');
             if (!/terminated|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timeout|server closed|starting up/i.test(message)) throw error;
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            return pool.query(text, params);
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            try {
+                return await pool.query(text, params);
+            } catch (again) {
+                const text2 = String((again && again.message) || '');
+                if (!/terminated|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timeout|server closed|starting up/i.test(text2)) throw again;
+                await new Promise((resolve) => setTimeout(resolve, 1500));
+                return pool.query(text, params);
+            }
         }
     };
     query = run;
