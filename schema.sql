@@ -128,6 +128,11 @@ alter table clinic_settings add column if not exists bridge_token_prev text;
 alter table clinic_settings add column if not exists bridge_token_prev_until timestamptz;
 alter table clinic_settings add column if not exists bridge_last_seen timestamptz;
 
+-- How the bridge files a new image: 'queue' (safe default: every image waits for a
+-- staff tap) or 'auto' (attach to the file that was open at capture). The portal
+-- owns this so the switch on the settings page reaches every installed bridge.
+alter table clinic_settings add column if not exists bridge_bind_mode text not null default 'queue';
+
 -- One-time short code the staff member reads off الإعدادات and types once into the
 -- bridge, so the long credential never travels through chat.
 create table if not exists bridge_pair_code (

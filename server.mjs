@@ -119,6 +119,13 @@ async function clinicSettings() {
     return row || { name: '', doctor: '', phone: '', address: '' };
 }
 
+// 'queue' means every image waits for a staff tap; 'auto' attaches it to the file
+// that was open at capture. Anything unexpected falls back to the safe one.
+async function bridgeBindMode() {
+    const row = await db.one('select bridge_bind_mode as mode from clinic_settings where id = 1');
+    return row && row.mode === 'auto' ? 'auto' : 'queue';
+}
+
 async function state(res) {
     const patients = await db.all('select id, name, address, phone, age, notes from patient order by created_at');
     const bookings = await db.all(
@@ -142,14 +149,15 @@ async function state(res) {
     const current = await currentPatientId();
     const bridge = await db.one(
         `select bridge_token is not null as paired,
-                to_char(bridge_last_seen, 'YYYY-MM-DD HH24:MI') as lastSeen,
-                bridge_token_prev_until > now() as previousActive,
-                to_char(bridge_token_prev_until, 'YYYY-MM-DD HH24:MI') as previousUntil
+                to_char(bridge_last_seen, 'YYYY-MM-DD HH24:MI') as "lastSeen",
+                bridge_token_prev_until > now() as "previousActive",
+                to_char(bridge_token_prev_until, 'YYYY-MM-DD HH24:MI') as "previousUntil",
+                bridge_bind_mode as "bindMode"
          from clinic_settings where id = 1`,
     );
     return json(res, 200, {
         patients, bookings, visits, xrays, prices, settings, currentPatientId: current,
-        bridge: bridge || { paired: false, lastSeen: null, previousActive: false, previousUntil: null },
+        bridge: bridge || { paired: false, lastSeen: null, previousActive: false, previousUntil: null, bindMode: 'queue' },
     });
 }
 
@@ -422,11 +430,12 @@ async function bridgeIngest(req, res) {
 // patient who was really open then. A clean single answer, or nothing at all.
 async function bridgeCurrent(res, url) {
     const at = String(url.searchParams.get('at') || '').trim();
-    if (!at) return json(res, 200, { patientId: (await currentPatientId()) || null });
+    const bindMode = await bridgeBindMode();
+    if (!at) return json(res, 200, { patientId: (await currentPatientId()) || null, bindMode });
     const stamp = new Date(at);
     if (Number.isNaN(stamp.getTime())) return bad(res, 400, 'وقت غير صحيح.');
     // A clock far ahead of ours cannot be trusted to say who was open: queue it.
-    if (stamp.getTime() > Date.now() + 120000) return json(res, 200, { patientId: null, at: stamp.toISOString(), reason: 'clock' });
+    if (stamp.getTime() > Date.now() + 120000) return json(res, 200, { patientId: null, at: stamp.toISOString(), reason: 'clock', bindMode });
     const row = await db.one(
         `select l.patient_id as id
          from current_patient_log l
@@ -437,7 +446,7 @@ async function bridgeCurrent(res, url) {
          limit 1`,
         [stamp.toISOString(), String(CURRENT_TTL_MINUTES)],
     );
-    return json(res, 200, { patientId: (row && row.id) || null, at: stamp.toISOString() });
+    return json(res, 200, { patientId: (row && row.id) || null, at: stamp.toISOString(), bindMode });
 }
 
 async function bridgePair(req, res) {
@@ -602,6 +611,13 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'POST' && p === '/api/settings/rotate-bridge') return await rotateBridge(res);
         if (req.method === 'POST' && p === '/api/settings/bridge-code') return await makePairCode(res);
+        if (req.method === 'POST' && p === '/api/settings/bridge-bind-mode') {
+            const body = await readBody(req);
+            const mode = String(body.mode || '').trim();
+            if (mode !== 'auto' && mode !== 'queue') return bad(res, 400, 'وضع غير معروف.');
+            await db.query('update clinic_settings set bridge_bind_mode = $1, updated_at = now() where id = 1', [mode]);
+            return json(res, 200, { bindMode: mode });
+        }
         if (req.method === 'POST' && p === '/api/visits') return await createVisit(req, res);
         const visitMatch = p.match(/^\/api\/visits\/([\w-]+)$/);
         if (visitMatch && req.method === 'PATCH') return await updateVisit(req, res, visitMatch[1]);

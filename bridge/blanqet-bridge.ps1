@@ -43,7 +43,7 @@ function Show-Box([string]$text, [string]$title) {
 }
 
 function Read-Cfg {
-    $cfg = @{ PortalUrl = ''; BridgeToken = ''; WatchFolder = ''; IntervalSeconds = '5'; BindMode = 'auto' }
+    $cfg = @{ PortalUrl = ''; BridgeToken = ''; WatchFolder = ''; IntervalSeconds = '5'; BindMode = 'queue' }
     if (Test-Path -LiteralPath $cfgPath) {
         foreach ($line in (Get-Content -LiteralPath $cfgPath -Encoding UTF8)) {
             if ($line -match '^\s*([A-Za-z]+)\s*=\s*(.*)$') {
@@ -165,6 +165,17 @@ function Ask-Current($cfg, [datetime]$capturedAtUtc) {
     return ''
 }
 
+function Ask-BindMode($cfg) {
+    if (-not $cfg['BridgeToken']) { return '' }
+    $headers = @{ 'X-Bridge-Token' = $cfg['BridgeToken'] }
+    $url = (Portal $cfg['PortalUrl'] '/api/bridge/current')
+    try {
+        $reply = Invoke-RestMethod -Uri $url -Method Get -Headers $headers -TimeoutSec 30
+        if ($reply -and $reply.bindMode) { return [string]$reply.bindMode }
+    } catch { }
+    return ''
+}
+
 function Send-Xray($cfg, $file, [string]$patientId) {
     $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
     $payload = @{
@@ -239,7 +250,14 @@ Write-Host '=============================================='
 Write-Host '  BlanQet X-ray bridge'
 Write-Host ('  FOLDER : ' + $cfg['WatchFolder'])
 Write-Host ('  PORTAL : ' + $cfg['PortalUrl'])
-Write-Host ('  MODE   : ' + $(if ($cfg['BindMode'] -eq 'auto') { 'auto - attach to the file open at capture' } else { 'queue - every image waits for a staff tap' }))
+# The portal owns this setting; config.ini is only the fallback when the portal
+# cannot be reached. Re-read every minute so a change on the settings page lands
+# without touching the clinic PC.
+$effectiveMode = $cfg['BindMode']
+$serverMode = Ask-BindMode $cfg
+if ($serverMode) { $effectiveMode = $serverMode }
+$modeAt = Get-Date
+Write-Host ('  MODE   : ' + $(if ($effectiveMode -eq 'auto') { 'auto - attach to the file open at capture' } else { 'queue - every image waits for a staff tap' }))
 Write-Host '  سيبه شغال. أي صورة جديدة هتطلع في ملف المريض.'
 Write-Host '=============================================='
 Write-Host ''
@@ -250,6 +268,14 @@ Log ('البرنامج بدأ الشغل. بيراقب: ' + $cfg['WatchFolder'])
 # ---------------------------------------------------------------------
 while ($true) {
     try {
+        if (((Get-Date) - $modeAt).TotalSeconds -ge 60) {
+            $modeAt = Get-Date
+            $serverMode = Ask-BindMode $cfg
+            if ($serverMode -and $serverMode -ne $effectiveMode) {
+                $effectiveMode = $serverMode
+                Log ('وضع الربط اتغير من إعدادات الموقع: ' + $effectiveMode)
+            }
+        }
         $files = @(Get-ChildItem -LiteralPath $cfg['WatchFolder'] -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $imageExt -contains $_.Extension.ToLower() })
 
@@ -263,7 +289,7 @@ while ($true) {
             if (-not $bound.ContainsKey($key)) {
                 $patientId = ''
                 $appearedBefore = ($file.LastWriteTimeUtc -lt $startedAt.AddSeconds(-90))
-                if ($cfg['BindMode'] -ne 'auto') {
+                if ($effectiveMode -ne 'auto') {
                     Log ('وضع الأمان: الصورة هتتحفظ في الانتظار وتتحدد بإيدك: ' + $file.Name)
                 } elseif ($appearedBefore) {
                     Log ('صورة قديمة من قبل ما البرنامج يشتغل، هتتحفظ في الانتظار: ' + $file.Name)

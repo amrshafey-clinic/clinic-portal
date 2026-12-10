@@ -202,6 +202,7 @@ dialog.sheet::backdrop { background: rgba(27,22,19,.35); }
 }
 
 .ok-line { color: var(--gold); font-weight: 700; }
+.warn-line { color: #e8a33d; font-weight: 700; }
 
 /* five tabs on a phone: keep them on one row */
 .tabs { flex-wrap: nowrap; overflow-x: auto; }

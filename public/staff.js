@@ -664,6 +664,7 @@ function newPatientSheet() {
 function settingsPanel() {
     const s = data.settings || {};
     const services = Object.keys(data.prices || {});
+    const bindMode = (data.bridge || {}).bindMode === 'auto' ? 'auto' : 'queue';
     return '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">بيانات العيادة</h2>' +
         '<p class="panel-sub">الاسم واسم الدكتور والعنوان والتليفون بيظهروا في الهيدر هنا وفي صفحة حجز المرضى.</p></div></div>' +
         (notice ? '<p class="hint ok-line">' + esc(notice) + '</p>' : '') +
@@ -684,6 +685,13 @@ function settingsPanel() {
             ? 'الجهاز مربوط' + ((data.bridge || {}).lastSeen ? ' · آخر صورة وصلت ' + esc(data.bridge.lastSeen) : ' · لسه مفيش صور وصلت') +
               ((data.bridge || {}).previousActive ? ' · الكود القديم شغال لحد ' + esc(data.bridge.previousUntil) + ' وبعدها لازم تحط الكود الجديد في البرنامج' : '')
             : 'لسه مفيش جهاز مربوط. اعمل كود ربط وحطه في البرنامج على جهاز الأشعة.') + '</p>' +
+        '<p class="label">وضع ربط صور الأشعة</p>' +
+        (bindMode === 'auto'
+            ? '<p class="hint warn-line">الربط التلقائي شغال: الصورة بتتحفظ على ملف المريض اللي كان مفتوح وقت التصوير. لازم تفتح ملف المريض في الموقع قبل ما تصوّر، وإلا الصورة ممكن تتحفظ على مريض غلط.</p>'
+            : '<p class="hint ok-line">وضع الأمان: كل صورة بتستنى في «صور مستنية تتحدد» لحد ما انت تحددها بإيدك.</p>') +
+        '<div class="row"><button class="btn sm" type="button" data-action="bind-mode" data-mode="' + (bindMode === 'auto' ? 'queue' : 'auto') + '">' +
+        (bindMode === 'auto' ? 'رجّع وضع الأمان (كل صورة تتحدد بإيدك)' : 'شغّل الربط التلقائي') + '</button></div>' +
+        '<p class="hint">التغيير بيوصل للجهاز في خلال دقيقة من غير ما تقفل البرنامج.</p>' +
         '<p class="error" data-role="error" hidden></p>' +
         '<button class="btn gold wide" type="submit">حفظ البيانات</button></form></section>';
 }
@@ -731,6 +739,14 @@ document.addEventListener('click', async (event) => {
             await api('/api/settings/rotate-bridge', 'POST', {});
             await load();
             notice = 'اتجدد. الكود القديم شغال ٢٤ ساعة، وبعد كده اعمل كود ربط جديد وحطه في البرنامج.';
+            render();
+        }
+        else if (action === 'bind-mode') {
+            const next = el.dataset.mode;
+            if (next === 'auto' && !window.confirm('تشغيل الربط التلقائي؟ لازم تفتح ملف المريض في الموقع قبل التصوير، وإلا الصورة ممكن تتحفظ على المريض اللي كان مفتوح.')) return;
+            await api('/api/settings/bridge-bind-mode', 'POST', { mode: next });
+            await load();
+            notice = next === 'auto' ? 'الربط التلقائي شغال. افتح ملف المريض قبل التصوير.' : 'وضع الأمان شغال: كل صورة هتستنى لحد ما تحددها بإيدك.';
             render();
         }
         else if (action === 'delete-xray') {

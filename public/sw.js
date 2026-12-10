@@ -1,7 +1,7 @@
 /* BlanQet clinic portal service worker.
    Network-first for everything on this origin, so a new deploy shows up
    immediately. The cache is only a fallback for when the phone has no signal. */
-const CACHE = 'blanqet-v1';
+const CACHE = 'blanqet-v2';
 const SHELL = [
     '/', '/login', '/book', '/app.css', '/staff.js', '/book.js',
     '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'
