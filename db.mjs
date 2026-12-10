@@ -41,7 +41,8 @@ if (process.env.DATABASE_URL) {
     execSql = (text) => run(text);
 } else {
     const { PGlite } = await import('@electric-sql/pglite');
-    const mem = await PGlite.create();
+    // PGLITE_DIR keeps the demo database on disk, so a local restart keeps its data.
+    const mem = await PGlite.create(process.env.PGLITE_DIR || undefined);
     query = (text, params) => mem.query(text, params);
     execSql = (text) => mem.exec(text);
     const schema = fs.readFileSync(path.join(ROOT, 'schema.sql'), 'utf8');

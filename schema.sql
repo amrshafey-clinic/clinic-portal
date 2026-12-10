@@ -119,3 +119,30 @@ create index if not exists xray_open_idx on xray_image (created_at desc) where p
 -- new X-ray belongs. Expires after a short idle window.
 alter table clinic_settings add column if not exists current_patient_id uuid references patient (id) on delete set null;
 alter table clinic_settings add column if not exists current_patient_at timestamptz;
+
+-- The bridge on the clinic PC gets its own upload-only credential, separate from
+-- anything a staff session or the old clinic token could do. It can post an image
+-- and ask which patient is open; it can never read a stored image or a record.
+alter table clinic_settings add column if not exists bridge_token text;
+alter table clinic_settings add column if not exists bridge_token_prev text;
+alter table clinic_settings add column if not exists bridge_token_prev_until timestamptz;
+alter table clinic_settings add column if not exists bridge_last_seen timestamptz;
+
+-- One-time short code the staff member reads off الإعدادات and types once into the
+-- bridge, so the long credential never travels through chat.
+create table if not exists bridge_pair_code (
+    code       text primary key,
+    created_at timestamptz not null default now(),
+    expires_at timestamptz not null,
+    used_at    timestamptz
+);
+
+-- Every time a staff member opens a patient file we keep a line here, so the
+-- bridge can ask "who was open at the instant this image was written" instead
+-- of "who is open now" - that is what makes a late upload land correctly.
+create table if not exists current_patient_log (
+    id         bigserial primary key,
+    patient_id uuid not null references patient (id) on delete cascade,
+    marked_at  timestamptz not null default now()
+);
+create index if not exists current_patient_log_idx on current_patient_log (marked_at desc);

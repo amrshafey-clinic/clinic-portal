@@ -377,6 +377,7 @@ function statusActions(b, p, compact) {
 }
 
 let installEvt = null;
+let pairCode = null;
 
 window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
@@ -674,11 +675,15 @@ function settingsPanel() {
         '<p class="label">أسعار الخدمات</p><div class="prices">' +
         services.map((n) => '<div class="price-row"><span>' + esc(n) + '</span><input class="inp" inputmode="numeric" data-action="price" data-service="' + esc(n) + '" value="' + Number(data.prices[n] || 0) + '"></div>').join('') +
         '</div><p class="hint">تغيير السعر بيسري على الحجوزات الجديدة، والحجوزات القديمة بتفضل بسعرها.</p>' +
-        '<p class="label">ربط برنامج الأشعة (Nanopix) بالعيادة</p>' +
-        '<p class="hint">التوكن ده بيخلي البرنامج اللي على جهاز الكلينيك يرفع الأشعة للمريض لوحده. متديهوش لحد، ولو اتسرب دوس تجديد.</p>' +
-        '<div class="two"><input class="inp" id="ingest-token" value="' + esc(s.ingestToken || '') + '" readonly>' +
-        '<button class="btn" type="button" data-action="copy-token">انسخ التوكن</button></div>' +
-        '<button class="btn sm" type="button" data-action="rotate-token">جدّد التوكن</button>' +
+        '<p class="label">ربط جهاز الأشعة (Nanopix)</p>' +
+        '<p class="hint">اضغط «كود ربط جديد» واكتب الكود اللي هيظهر في البرنامج اللي على جهاز الأشعة مرة واحدة بس. الكود بيشتغل ٢٠ دقيقة وبيتستخدم مرة واحدة، والبرنامج بياخد كوده الطويل لوحده من غير ما يمر على أي حد.</p>' +
+        (pairCode ? '<div class="paircode"><b>' + esc(pairCode.code) + '</b><span>صالح لحد ' + esc(pairCode.until) + '</span></div>' : '') +
+        '<div class="row"><button class="btn sm gold" type="button" data-action="bridge-code">كود ربط جديد</button>' +
+        '<button class="btn sm" type="button" data-action="rotate-bridge">جدّد كود الجهاز</button></div>' +
+        '<p class="hint">' + ((data.bridge || {}).paired
+            ? 'الجهاز مربوط' + ((data.bridge || {}).lastSeen ? ' · آخر صورة وصلت ' + esc(data.bridge.lastSeen) : ' · لسه مفيش صور وصلت') +
+              ((data.bridge || {}).previousActive ? ' · الكود القديم شغال لحد ' + esc(data.bridge.previousUntil) + ' وبعدها لازم تحط الكود الجديد في البرنامج' : '')
+            : 'لسه مفيش جهاز مربوط. اعمل كود ربط وحطه في البرنامج على جهاز الأشعة.') + '</p>' +
         '<p class="error" data-role="error" hidden></p>' +
         '<button class="btn gold wide" type="submit">حفظ البيانات</button></form></section>';
 }
@@ -715,17 +720,17 @@ document.addEventListener('click', async (event) => {
             box.value = on.join(',');
         }
         else if (action === 'edit-visit') visitSheet(el.dataset.patient, el.dataset.id);
-        else if (action === 'copy-token') {
-            const box = document.getElementById('ingest-token');
-            try {
-                await navigator.clipboard.writeText(box.value);
-                el.textContent = 'اتنسخ';
-            } catch (error) { showError('مقدرتش أنسخ. حدد التوكن وانسخه بإيدك.'); }
+        else if (action === 'bridge-code') {
+            const result = await api('/api/settings/bridge-code', 'POST', {});
+            pairCode = { code: result.code, until: result.until };
+            notice = 'كود الربط جاهز: اكتبه في البرنامج على جهاز الأشعة قبل ' + result.until + '.';
+            render();
         }
-        else if (action === 'rotate-token') {
-            if (!window.confirm('تجديد التوكن هيوقف برنامج الأشعة لحد ما تحدثه بالتوكن الجديد. تكمل؟')) return;
-            const payload = await api('/api/settings/rotate-token', 'POST', {});
-            data.settings.ingestToken = payload.ingestToken;
+        else if (action === 'rotate-bridge') {
+            if (!window.confirm('تجديد كود الجهاز؟ الكود القديم هيفضل شغال ٢٤ ساعة وبعدها لازم تحط الكود الجديد في البرنامج.')) return;
+            await api('/api/settings/rotate-bridge', 'POST', {});
+            await load();
+            notice = 'اتجدد. الكود القديم شغال ٢٤ ساعة، وبعد كده اعمل كود ربط جديد وحطه في البرنامج.';
             render();
         }
         else if (action === 'delete-xray') {

@@ -119,15 +119,6 @@ async function clinicSettings() {
     return row || { name: '', doctor: '', phone: '', address: '' };
 }
 
-// The ingest token is for staff screens only: it must never reach the public page.
-async function ingestToken() {
-    const row = await db.one('select ingest_token from clinic_settings where id = 1');
-    if (row && row.ingest_token) return row.ingest_token;
-    const token = 'cl_' + crypto.randomBytes(24).toString('hex');
-    await db.query('update clinic_settings set ingest_token = $1 where id = 1', [token]);
-    return token;
-}
-
 async function state(res) {
     const patients = await db.all('select id, name, address, phone, age, notes from patient order by created_at');
     const bookings = await db.all(
@@ -147,9 +138,19 @@ async function state(res) {
     );
     const prices = {};
     (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
-    const settings = { ...(await clinicSettings()), ingestToken: await ingestToken() };
+    const settings = await clinicSettings();
     const current = await currentPatientId();
-    return json(res, 200, { patients, bookings, visits, xrays, prices, settings, currentPatientId: current });
+    const bridge = await db.one(
+        `select bridge_token is not null as paired,
+                to_char(bridge_last_seen, 'YYYY-MM-DD HH24:MI') as lastSeen,
+                bridge_token_prev_until > now() as previousActive,
+                to_char(bridge_token_prev_until, 'YYYY-MM-DD HH24:MI') as previousUntil
+         from clinic_settings where id = 1`,
+    );
+    return json(res, 200, {
+        patients, bookings, visits, xrays, prices, settings, currentPatientId: current,
+        bridge: bridge || { paired: false, lastSeen: null, previousActive: false, previousUntil: null },
+    });
 }
 
 const dayOf = (iso) => {
@@ -343,39 +344,42 @@ async function sendXray(res, id) {
     res.end(row.data);
 }
 
-async function tokenOk(req) {
-    const given = String(req.headers['x-clinic-token'] || '').trim();
+const same = (a, b) => {
+    const x = Buffer.from(String(a || ''));
+    const y = Buffer.from(String(b || ''));
+    return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
+};
+
+// The bridge credential: upload-only. It authenticates exactly two endpoints and
+// nothing else, so a copy of it can never read a patient's X-rays or records.
+async function bridgeOk(req) {
+    const given = String(req.headers['x-bridge-token'] || '').trim();
     if (!given) return false;
-    const expected = await db.one('select ingest_token from clinic_settings where id = 1');
-    const value = expected && expected.ingest_token;
-    if (!value) return false;
-    const a = Buffer.from(given);
-    const b = Buffer.from(value);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    const row = await db.one(
+        `select bridge_token, bridge_token_prev,
+                bridge_token_prev_until is not null and bridge_token_prev_until > now() as prev_live
+         from clinic_settings where id = 1`,
+    );
+    if (!row) return false;
+    const ok = same(given, row.bridge_token) || (row.prev_live && same(given, row.bridge_token_prev));
+    if (ok) await db.query('update clinic_settings set bridge_last_seen = now() where id = 1');
+    return ok;
 }
 
-// Entry point for the bridge program on the clinic PC: token + a patient
-// (by id, or by phone, or by exact name) and the exported image.
-async function ingestXray(req, res) {
-    if (!(await tokenOk(req))) return bad(res, 401, 'توكن العيادة غلط.');
-    const body = await readBody(req, 20_000_000);
-    let patientId = String(body.patientId || '').trim();
-    if (!patientId) {
-        const phone = String(body.phone || '').replace(/\D/g, '');
-        const name = String(body.name || '').trim();
-        let found = null;
-        if (phone) found = await db.one("select id from patient where regexp_replace(phone, '\\D', '', 'g') = $1 order by created_at desc limit 1", [phone]);
-        if (!found && name) found = await db.one('select id from patient where name = $1 order by created_at desc limit 1', [name]);
-        if (found) patientId = found.id;
-    }
-    // No patient named in the request: use the file the clinic has open right now.
-    if (!patientId) patientId = await currentPatientId();
-    // Still nothing: hold it in the unassigned queue rather than guess.
-    return await saveXray(res, patientId, body);
+function newBridgeToken() {
+    return 'br_' + crypto.randomBytes(24).toString('hex');
+}
+
+const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function newPairCode() {
+    let code = '';
+    for (const byte of crypto.randomBytes(8)) code += PAIR_ALPHABET[byte % PAIR_ALPHABET.length];
+    return code;
 }
 
 // The patient whose file was opened most recently in the portal. It goes stale
-// on purpose so a forgotten tab can never chart an X-ray to the wrong person.
+// on purpose so a forgotten tab can never bind an X-ray to the wrong person.
 const CURRENT_TTL_MINUTES = 45;
 
 async function currentPatientId() {
@@ -393,7 +397,91 @@ async function markCurrentPatient(req, res, patientId) {
     const patient = await db.one('select id from patient where id = $1', [patientId]);
     if (!patient) return bad(res, 404, 'المريض مش موجود.');
     await db.query('update clinic_settings set current_patient_id = $1, current_patient_at = now() where id = 1', [patientId]);
+    await db.query('insert into current_patient_log (patient_id) values ($1)', [patientId]);
     return json(res, 200, { currentPatientId: patientId, minutes: CURRENT_TTL_MINUTES });
+}
+
+// Entry point for the bridge on the clinic PC. The patient is decided when the
+// image appears in the watched folder, not when the upload finally lands, so a
+// late retry can never file an X-ray on the patient who happens to be open later.
+// No patient id means the image waits in the unassigned queue.
+async function bridgeIngest(req, res) {
+    if (!(await bridgeOk(req))) return bad(res, 401, 'كود الربط غلط أو اتغير.');
+    const body = await readBody(req, 20_000_000);
+    let patientId = String(body.patientId || '').trim();
+    if (patientId) {
+        const known = await db.one('select id from patient where id = $1', [patientId]);
+        if (!known) patientId = '';
+    }
+    return await saveXray(res, patientId || null, body);
+}
+
+// "Which patient was open at this instant?" - the bridge sends the moment the
+// image was written, so a slow scan, a retry or a reconnect all resolve to the
+// patient who was really open then. A clean single answer, or nothing at all.
+async function bridgeCurrent(res, url) {
+    const at = String(url.searchParams.get('at') || '').trim();
+    if (!at) return json(res, 200, { patientId: (await currentPatientId()) || null });
+    const stamp = new Date(at);
+    if (Number.isNaN(stamp.getTime())) return bad(res, 400, 'وقت غير صحيح.');
+    // A clock far ahead of ours cannot be trusted to say who was open: queue it.
+    if (stamp.getTime() > Date.now() + 120000) return json(res, 200, { patientId: null, at: stamp.toISOString(), reason: 'clock' });
+    const row = await db.one(
+        `select l.patient_id as id
+         from current_patient_log l
+         join patient p on p.id = l.patient_id
+         where l.marked_at <= $1::timestamptz
+           and l.marked_at > $1::timestamptz - ($2 || ' minutes')::interval
+         order by l.marked_at desc
+         limit 1`,
+        [stamp.toISOString(), String(CURRENT_TTL_MINUTES)],
+    );
+    return json(res, 200, { patientId: (row && row.id) || null, at: stamp.toISOString() });
+}
+
+async function bridgePair(req, res) {
+    const body = await readBody(req);
+    const code = String(body.code || '').trim().toUpperCase();
+    if (!code) return bad(res, 400, 'اكتب كود الربط.');
+    const row = await db.one(
+        `select code from bridge_pair_code
+         where code = $1 and used_at is null and expires_at > now()`,
+        [code],
+    );
+    if (!row) return bad(res, 401, 'الكود غلط أو انتهت صلاحيته. اعمل كود جديد من الإعدادات.');
+    await db.query('update bridge_pair_code set used_at = now() where code = $1', [code]);
+    let token = (await db.one('select bridge_token from clinic_settings where id = 1'))?.bridge_token;
+    if (!token) {
+        token = newBridgeToken();
+        await db.query('update clinic_settings set bridge_token = $1 where id = 1', [token]);
+    }
+    return json(res, 200, { token });
+}
+
+// Rotating issues a new credential and keeps the old one working for a day, so a
+// bridge that is already installed on the clinic PC does not stop silently.
+async function rotateBridge(res) {
+    const token = newBridgeToken();
+    await db.query(
+        `update clinic_settings
+         set bridge_token_prev = bridge_token,
+             bridge_token_prev_until = now() + interval '24 hours',
+             bridge_token = $1
+         where id = 1`,
+        [token],
+    );
+    return json(res, 200, { ok: true });
+}
+
+async function makePairCode(res) {
+    const code = newPairCode();
+    await db.query('delete from bridge_pair_code where used_at is null or expires_at < now()');
+    await db.query(
+        "insert into bridge_pair_code (code, expires_at) values ($1, now() + interval '20 minutes')",
+        [code],
+    );
+    const row = await db.one("select code, to_char(expires_at, 'HH24:MI') as until from bridge_pair_code where code = $1", [code]);
+    return json(res, 200, { code: row.code, until: row.until });
 }
 
 async function publicConfig(res) {
@@ -441,10 +529,15 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'GET' && p === '/api/public/config') return await publicConfig(res);
         if (req.method === 'GET' && p === '/api/public/slots') return await publicSlots(req, res, url);
         if (req.method === 'POST' && p === '/api/public/book') return await createBooking(req, res, true);
-        if (req.method === 'POST' && p === '/api/ingest/xray') return await ingestXray(req, res);
+        if (req.method === 'POST' && p === '/api/bridge/pair') return await bridgePair(req, res);
+        if (req.method === 'POST' && p === '/api/bridge/ingest') return await bridgeIngest(req, res);
+        if (req.method === 'GET' && p === '/api/bridge/current') {
+            if (!(await bridgeOk(req))) return bad(res, 401, 'كود الربط غلط أو اتغير.');
+            return await bridgeCurrent(res, url);
+        }
         if (req.method === 'GET' && /^\/api\/xrays\/[\w-]+$/.test(p)) {
             const user = await currentUser(req);
-            if (!user && !(await tokenOk(req))) return bad(res, 401, 'مش مسجل دخول.');
+            if (!user) return bad(res, 401, 'مش مسجل دخول.');
             return await sendXray(res, p.split('/')[3]);
         }
         if (req.method === 'POST' && p === '/api/login') return await login(req, res);
@@ -499,11 +592,8 @@ const server = http.createServer(async (req, res) => {
             await db.query('delete from xray_image where id = $1', [xrayMatch[1]]);
             return json(res, 200, { ok: true });
         }
-        if (req.method === 'POST' && p === '/api/settings/rotate-token') {
-            const token = 'cl_' + crypto.randomBytes(24).toString('hex');
-            await db.query('update clinic_settings set ingest_token = $1 where id = 1', [token]);
-            return json(res, 200, { ingestToken: token });
-        }
+        if (req.method === 'POST' && p === '/api/settings/rotate-bridge') return await rotateBridge(res);
+        if (req.method === 'POST' && p === '/api/settings/bridge-code') return await makePairCode(res);
         if (req.method === 'POST' && p === '/api/visits') return await createVisit(req, res);
         const visitMatch = p.match(/^\/api\/visits\/([\w-]+)$/);
         if (visitMatch && req.method === 'PATCH') return await updateVisit(req, res, visitMatch[1]);
