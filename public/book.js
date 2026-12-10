@@ -3,6 +3,14 @@ const app = document.getElementById('app');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => (n < 10 ? '0' + n : '' + n);
 const money = (n) => Number(n || 0).toLocaleString('en-US') + ' ج.م';
+// Every time on the site is shown in 12-hour form: 15:00 -> 3:00 pm.
+const fmtTime = (v) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? '').trim());
+    if (!m) return String(v ?? '');
+    const hour = Number(m[1]);
+    const h12 = hour % 12 === 0 ? 12 : hour % 12;
+    return h12 + ':' + m[2] + ' ' + (hour < 12 ? 'am' : 'pm');
+};
 const isoOf = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const dateLabel = (iso) => { const p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '-' + p[1] + '-' + p[0] : iso; };
 const shortDate = (iso) => { const p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] : iso; };
@@ -46,7 +54,7 @@ function render() {
             '<div><dt>الاسم</dt><dd>' + esc(booked.name) + '</dd></div>' +
             '<div><dt>الخدمة</dt><dd>' + esc(booked.service) + '</dd></div>' +
             '<div><dt>يوم الكشف</dt><dd>' + dayName(booked.date) + ' <bdi>' + dateLabel(booked.date) + '</bdi></dd></div>' +
-            '<div><dt>التوقيت</dt><dd><bdi>' + esc(booked.time) + '</bdi></dd></div>' +
+            '<div><dt>التوقيت</dt><dd><bdi>' + esc(fmtTime(booked.time)) + '</bdi></dd></div>' +
             '<div><dt>سعر الخدمة</dt><dd>' + money(booked.price) + '</dd></div>' +
             '</dl><p class="hint">الدفع في العيادة يوم الكشف.</p>' +
             '<button class="btn gold wide" id="again">احجز مريض تاني</button></section>';
@@ -74,7 +82,7 @@ function render() {
         days().map((iso) => '<button type="button" class="day' + (form.date === iso ? ' on' : '') + '" data-day="' + iso + '"><span>' + dayName(iso) + '</span><b>' + shortDate(iso) + '</b></button>').join('') +
         '</div></div>' +
         '<div class="chips-group"><span class="label">توقيت الكشف</span><div class="slots">' +
-        config.slots.map((slot) => '<button type="button" class="slot' + (form.time === slot ? ' on' : '') + '" data-slot="' + slot + '"' + (taken.has(slot) ? ' disabled' : '') + '>' + slot + '</button>').join('') +
+        config.slots.map((slot) => '<button type="button" class="slot' + (form.time === slot ? ' on' : '') + '" data-slot="' + slot + '"' + (taken.has(slot) ? ' disabled' : '') + '>' + fmtTime(slot) + '</button>').join('') +
         '</div><p class="hint">المواعيد المشطوبة محجوزة قبل كده.</p></div>' +
         (error ? '<p class="error" role="alert">' + esc(error) + '</p>' : '') +
         '<button class="btn gold wide" type="submit">تأكيد الحجز</button>' +

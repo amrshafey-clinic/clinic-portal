@@ -20,8 +20,24 @@ const dialog = document.getElementById('sheet');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => (n < 10 ? '0' + n : '' + n);
 const money = (n) => Number(n || 0).toLocaleString('en-US') + ' ج.م';
+// Every time on the site is shown in 12-hour form: 15:00 -> 3:00 pm.
+const fmtTime = (v) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? '').trim());
+    if (!m) return String(v ?? '');
+    const hour = Number(m[1]);
+    const h12 = hour % 12 === 0 ? 12 : hour % 12;
+    return h12 + ':' + m[2] + ' ' + (hour < 12 ? 'am' : 'pm');
+};
 
 function isoOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+
+// Times are picked from the clinic's slots and shown in 12-hour form.
+function timeOptions(selected) {
+    const set = new Set(SLOTS);
+    if (selected && !set.has(selected)) set.add(selected);
+    const pick = selected || SLOTS[0];
+    return Array.from(set).sort().map((t) => '<option value="' + t + '"' + (t === pick ? ' selected' : '') + '>' + fmtTime(t) + '</option>').join('');
+}
 function todayIso() { return isoOf(new Date()); }
 function addDays(iso, n) { const [y, m, d] = iso.split('-').map(Number); const dt = new Date(y, m - 1, d); dt.setDate(dt.getDate() + n); return isoOf(dt); }
 function dayName(iso) { const [y, m, d] = String(iso).split('-').map(Number); const dt = new Date(y, m - 1, d); return isNaN(dt) ? '' : DAYS[dt.getDay()]; }
@@ -49,7 +65,7 @@ function row(b, p) {
     const due = Math.max(0, b.price - b.paid);
     return '<li class="card">' +
         '<div class="card-head"><div><p class="card-name">' + esc(p.name) + '</p>' +
-        '<p class="card-sub">' + esc(b.service) + ' · ' + (b.day || dayName(b.date)) + ' <bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(b.time) + '</bdi></p></div>' +
+        '<p class="card-sub">' + esc(b.service) + ' · ' + (b.day || dayName(b.date)) + ' <bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(fmtTime(b.time)) + '</bdi></p></div>' +
         badge(b.status) + '</div>' +
         '<dl class="fields">' +
         '<div><dt>العنوان</dt><dd>' + esc(p.address || '-') + '</dd></div>' +
@@ -57,7 +73,7 @@ function row(b, p) {
         '<div><dt>العمر</dt><dd>' + esc(p.age || '-') + '</dd></div>' +
         '<div><dt>الخدمة</dt><dd>' + esc(b.service) + '</dd></div>' +
         '<div><dt>تاريخ الحجز</dt><dd><bdi>' + dateLabel(b.date) + '</bdi></dd></div>' +
-        '<div><dt>توقيت الحجز</dt><dd><bdi>' + esc(b.time) + '</bdi></dd></div>' +
+        '<div><dt>توقيت الحجز</dt><dd><bdi>' + esc(fmtTime(b.time)) + '</bdi></dd></div>' +
         '<div><dt>خطة العلاج (بعد الكشف)</dt><dd>' + esc(b.plan || '-') + '</dd></div>' +
         '<div><dt>الملاحظات</dt><dd>' + esc(p.notes || '-') + '</dd></div>' +
         '<div><dt>الحساب</dt><dd>' + (due > 0 ? 'متبقي ' + money(due) : 'مدفوع') + '</dd></div>' +
@@ -136,7 +152,7 @@ function schedulePanel() {
         '<p class="label">' + dayName(selectedDay) + ' <bdi>' + dateLabel(selectedDay) + '</bdi> · ' + day.length + ' موعد</p>' +
         (day.length
             ? '<ul class="appts">' + day.map(({ b, p }) =>
-                '<li class="appt"><div class="appt-top"><bdi class="time">' + esc(b.time) + '</bdi>' +
+                '<li class="appt"><div class="appt-top"><bdi class="time">' + esc(fmtTime(b.time)) + '</bdi>' +
                 '<div class="who"><b>' + esc(p.name) + '</b><span>' + esc(b.service) + ' · متبقي ' + money(Math.max(0, b.price - b.paid)) + '</span></div>' +
                 badge(b.status) + '</div><div class="appt-actions">' +
                 (b.status === 'new' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="confirmed">تأكيد</button>' : '') +
@@ -296,7 +312,7 @@ function patientFileSheet(patientId, editing = false) {
             '<div><span>المتبقي</span><b class="' + (due > 0 ? 'due' : '') + '">' + money(due) + '</b></div></div>' +
             '<p class="label">تاريخ الحجوزات (' + list.length + ')</p>' +
             (list.length ? '<ul class="history">' + list.map((b) =>
-                '<li><div class="history-head"><span><bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(b.time) + '</bdi> · ' + (b.day || dayName(b.date)) + '</span>' + badge(b.status) + '</div>' +
+                '<li><div class="history-head"><span><bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(fmtTime(b.time)) + '</bdi> · ' + (b.day || dayName(b.date)) + '</span>' + badge(b.status) + '</div>' +
                 '<p>' + esc(b.service) + ' · ' + money(b.price) + '، مدفوع ' + money(b.paid) + '</p>' +
                 (b.plan ? '<p class="hint">خطة العلاج: ' + esc(b.plan) + '</p>' : '') +
                 '<div><button class="btn sm" data-action="edit-booking" data-id="' + b.id + '" data-patient="' + p.id + '">تعديل الحجز والحساب</button></div></li>').join('') + '</ul>'
@@ -321,7 +337,7 @@ function bookingSheet(bookingId, patientId) {
         '<label class="field"><span>الخدمة</span><select class="inp" name="service">' +
         services.map((s) => '<option' + (s === draft.service ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
         '<div class="two"><label class="field"><span>تاريخ الحجز</span><input class="inp" type="date" name="date" value="' + String(draft.date).slice(0, 10) + '" required></label>' +
-        '<label class="field"><span>توقيت الحجز</span><input class="inp" type="time" name="time" value="' + esc(draft.time) + '" required></label></div>' +
+        '<label class="field"><span>توقيت الحجز</span><select class="inp" name="time" required>' + timeOptions(draft.time) + '</select></label></div>' +
         '<label class="field"><span>حالة الحجز</span><select class="inp" name="status">' +
         STATUSES.map((s) => '<option value="' + s + '"' + (s === draft.status ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></label>' +
         '<label class="field"><span>خطة العلاج (بعد الكشف)</span><input class="inp" name="plan" value="' + esc(draft.plan) + '"></label>' +
@@ -349,7 +365,7 @@ function newPatientSheet() {
         '<label class="field"><span>الخدمة</span><select class="inp" name="service">' +
         services.map((s) => '<option>' + esc(s) + '</option>').join('') + '</select></label>' +
         '<div class="two"><label class="field"><span>تاريخ الحجز</span><input class="inp" type="date" name="date" value="' + todayIso() + '" required></label>' +
-        '<label class="field"><span>توقيت الحجز</span><input class="inp" type="time" name="time" value="15:00" required></label></div>' +
+        '<label class="field"><span>توقيت الحجز</span><select class="inp" name="time" required>' + timeOptions('15:00') + '</select></label></div>' +
         '<label class="field"><span>حالة الحجز</span><select class="inp" name="status">' +
         STATUSES.map((s) => '<option value="' + s + '"' + (s === 'confirmed' ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></label>' +
         '<p class="error" data-role="error" hidden></p>' +
