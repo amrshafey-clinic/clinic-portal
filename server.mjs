@@ -337,7 +337,8 @@ async function sendXray(res, id) {
     res.writeHead(200, {
         'Content-Type': row.mime || 'application/octet-stream',
         'Content-Length': row.data.length,
-        'Cache-Control': 'private, max-age=60',
+        // Never let a patient image sit in any cache: not the browser, not a proxy.
+        'Cache-Control': 'no-store, private',
         'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': 'inline; filename="xray-' + id + '"',
     });
