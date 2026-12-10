@@ -43,7 +43,7 @@ function Show-Box([string]$text, [string]$title) {
 }
 
 function Read-Cfg {
-    $cfg = @{ PortalUrl = ''; BridgeToken = ''; WatchFolder = ''; IntervalSeconds = '5' }
+    $cfg = @{ PortalUrl = ''; BridgeToken = ''; WatchFolder = ''; IntervalSeconds = '5'; BindMode = 'auto' }
     if (Test-Path -LiteralPath $cfgPath) {
         foreach ($line in (Get-Content -LiteralPath $cfgPath -Encoding UTF8)) {
             if ($line -match '^\s*([A-Za-z]+)\s*=\s*(.*)$') {
@@ -59,7 +59,8 @@ function Save-Cfg($cfg) {
         ('PortalUrl=' + $cfg['PortalUrl']),
         ('BridgeToken=' + $cfg['BridgeToken']),
         ('WatchFolder=' + $cfg['WatchFolder']),
-        ('IntervalSeconds=' + $cfg['IntervalSeconds'])
+        ('IntervalSeconds=' + $cfg['IntervalSeconds']),
+        ('BindMode=' + $cfg['BindMode'])
     )
     Set-Content -LiteralPath $cfgPath -Value $lines -Encoding UTF8
 }
@@ -238,6 +239,7 @@ Write-Host '=============================================='
 Write-Host '  BlanQet X-ray bridge'
 Write-Host ('  FOLDER : ' + $cfg['WatchFolder'])
 Write-Host ('  PORTAL : ' + $cfg['PortalUrl'])
+Write-Host ('  MODE   : ' + $(if ($cfg['BindMode'] -eq 'auto') { 'auto - attach to the file open at capture' } else { 'queue - every image waits for a staff tap' }))
 Write-Host '  سيبه شغال. أي صورة جديدة هتطلع في ملف المريض.'
 Write-Host '=============================================='
 Write-Host ''
@@ -261,7 +263,9 @@ while ($true) {
             if (-not $bound.ContainsKey($key)) {
                 $patientId = ''
                 $appearedBefore = ($file.LastWriteTimeUtc -lt $startedAt.AddSeconds(-90))
-                if ($appearedBefore) {
+                if ($cfg['BindMode'] -ne 'auto') {
+                    Log ('وضع الأمان: الصورة هتتحفظ في الانتظار وتتحدد بإيدك: ' + $file.Name)
+                } elseif ($appearedBefore) {
                     Log ('صورة قديمة من قبل ما البرنامج يشتغل، هتتحفظ في الانتظار: ' + $file.Name)
                 } else {
                     try {
