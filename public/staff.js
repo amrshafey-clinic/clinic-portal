@@ -4,7 +4,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const SLOTS = ['15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
 
 let data = { patients: [], bookings: [], visits: [], prices: {} };
-let tab = 'register';
+let tab = 'home';
 let q = '';
 let dateFilter = 'all';
 let statusFilter = 'all';
@@ -12,6 +12,8 @@ let weekOffset = 0;
 let selectedDay = '';
 let followPatientId = '';
 let followQ = '';
+let patientId = '';
+let globalQ = '';
 let sheet = null;
 let notice = '';
 
@@ -162,6 +164,18 @@ function schedulePanel() {
                 '<button class="btn sm" data-action="open-file" data-patient="' + p.id + '" data-booking="' + b.id + '">الملف</button>' +
                 '</div></li>').join('') + '</ul>'
             : '<div class="empty"><p>مفيش مواعيد في اليوم ده.</p><button class="btn sm" data-action="new-patient">حجز جديد</button></div>') +
+        '<p class="label">نظرة على الأسبوع</p>' +
+        '<div class="weeklist">' + week.map((d) => {
+            const items = data.bookings
+                .filter((b) => b.date === d.iso && b.status !== 'cancelled')
+                .sort((a, b) => (a.time < b.time ? -1 : 1));
+            return '<button class="weekrow' + (d.iso === selectedDay ? ' on' : '') + '" data-action="day" data-iso="' + d.iso + '">' +
+                '<span class="wd">' + dayName(d.iso) + ' <bdi>' + shortDate(d.iso) + '</bdi></span>' +
+                '<span class="wl">' + (items.length
+                    ? items.map((b) => '<bdi>' + esc(fmtTime(b.time)) + '</bdi> ' + esc((patientOf(b.patientId) || {}).name || '')).join(' · ')
+                    : 'مفيش مواعيد') + '</span>' +
+                '<span class="badge ' + (items.length ? 'b-confirmed' : 'b-cancelled') + '">' + items.length + '</span></button>';
+        }).join('') + '</div>' +
         '</section>';
 }
 
@@ -318,6 +332,170 @@ function visitSheet(patientId, visitId) {
         '</div></form>');
 }
 
+/* ---------- dashboard ---------- */
+
+function statusActions(b, p, compact) {
+    const cls = compact ? 'btn sm' : 'btn sm';
+    return '<div class="row">' +
+        (b.status === 'new' ? '<button class="' + cls + ' gold" data-action="status" data-id="' + b.id + '" data-status="confirmed">تأكيد</button>' : '') +
+        (b.status === 'confirmed' ? '<button class="' + cls + ' gold" data-action="status" data-id="' + b.id + '" data-status="arrived">وصل</button>' : '') +
+        (b.status === 'arrived' ? '<button class="' + cls + ' gold" data-action="status" data-id="' + b.id + '" data-status="done">تم الكشف</button>' : '') +
+        '<button class="' + cls + '" data-action="open-file" data-patient="' + p.id + '">الملف</button>' +
+        '</div>';
+}
+
+let installEvt = null;
+
+window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    installEvt = event;
+    if (data) render();
+});
+window.addEventListener('appinstalled', () => {
+    installEvt = null;
+    try { localStorage.setItem('installHint', 'off'); } catch (error) {}
+    if (data) render();
+});
+
+function isStandalone() {
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+}
+
+function installCard() {
+    if (isStandalone()) return '';
+    let hidden = false;
+    try { hidden = localStorage.getItem('installHint') === 'off'; } catch (error) {}
+    if (hidden && !installEvt) return '';
+    const head = '<div><b>ثبّت التطبيق على الموبايل</b><span>';
+    if (installEvt) {
+        return '<div class="installcard">' + head + 'يفتح من الشاشة الرئيسية زي أي تطبيق، من غير شريط المتصفح.</span></div>' +
+            '<div class="row"><button class="btn sm gold" data-action="install-app">ثبّت التطبيق</button>' +
+            '<button class="btn sm" data-action="dismiss-install">مش دلوقتي</button></div></div>';
+    }
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+        return '<div class="installcard">' + head + 'من سفاري: زر المشاركة (المربع بالسهم) ← «إضافة إلى الشاشة الرئيسية».</span></div>' +
+            '<div class="row"><button class="btn sm" data-action="dismiss-install">تمام</button></div></div>';
+    }
+    if (/android/i.test(navigator.userAgent)) {
+        return '<div class="installcard">' + head + 'من قائمة كروم (⋮) ← «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».</span></div>' +
+            '<div class="row"><button class="btn sm" data-action="dismiss-install">تمام</button></div></div>';
+    }
+    return '';
+}
+
+function homePanel() {
+    const today = todayIso();
+    const active = data.bookings.filter((b) => b.status !== 'cancelled');
+    const todays = active.filter((b) => b.date === today).sort((a, b) => (a.time < b.time ? -1 : 1));
+    const pending = active.filter((b) => b.status === 'new').sort((a, b) => ((a.date + a.time) < (b.date + b.time) ? -1 : 1));
+    const waiting = todays.filter((b) => b.status === 'arrived');
+    const due = active.reduce((sum, b) => sum + Math.max(0, Number(b.price) - Number(b.paid)), 0);
+    const recent = data.patients.slice(-4).reverse();
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><div><h2 class="panel-title">النهاردة</h2>' +
+        '<p class="panel-sub">' + dayName(today) + ' <bdi>' + dateLabel(today) + '</bdi></p></div>' +
+        '<div class="row"><button class="btn sm gold" data-action="new-patient">مريض جديد</button>' +
+        '<a class="btn sm" href="/book" target="_blank" rel="noopener">صفحة الحجز</a></div></div>' +
+        '<div class="stats2">' +
+        '<div><b>' + todays.length + '</b><span>مواعيد النهاردة</span></div>' +
+        '<div><b>' + pending.length + '</b><span>طلبات مستنية تأكيد</span></div>' +
+        '<div><b>' + waiting.length + '</b><span>وصلوا مستنيين الكشف</span></div>' +
+        '<div><b>' + money(due) + '</b><span>متبقي على المرضى</span></div>' +
+        '</div>' + installCard() +
+        (pending.length
+            ? '<div class="attention"><p class="label">محتاج تأكيد (' + pending.length + ')</p>' + pending.slice(0, 4).map((b) => {
+                const p = patientOf(b.patientId);
+                if (!p) return '';
+                return '<div class="att-row"><div class="who"><b>' + esc(p.name) + '</b>' +
+                    '<span>' + esc(b.service) + ' · <bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(fmtTime(b.time)) + '</bdi></span></div>' +
+                    statusActions(b, p, true) + '</div>';
+            }).join('') + '</div>'
+            : '') +
+        '<p class="label">مواعيد النهاردة (' + todays.length + ')</p>' +
+        (todays.length
+            ? '<ul class="appts">' + todays.map((b) => {
+                const p = patientOf(b.patientId);
+                if (!p) return '';
+                return '<li class="appt"><div class="appt-top"><bdi class="time">' + esc(fmtTime(b.time)) + '</bdi>' +
+                    '<div class="who"><b>' + esc(p.name) + '</b><span>' + esc(b.service) + ' · متبقي ' + money(Math.max(0, b.price - b.paid)) + '</span></div>' +
+                    badge(b.status) + '</div>' + statusActions(b, p, true) + '</li>';
+            }).join('') + '</ul>'
+            : '<div class="empty"><p>مفيش مواعيد النهاردة.</p><button class="btn sm" data-action="new-patient">احجز مريض</button></div>') +
+        '<p class="label">آخر مرضى اتضافوا</p>' +
+        '<div class="chips">' + recent.map((p) =>
+            '<button class="chip" data-action="open-file" data-patient="' + p.id + '">' + esc(p.name) + '</button>').join('') + '</div>' +
+        '</section>';
+}
+
+/* ---------- full patient file ---------- */
+
+function patientPage(id) {
+    const p = patientOf(id);
+    if (!p) return '<section class="panel"><div class="empty"><p>المريض مش موجود.</p>' +
+        '<button class="btn sm" data-action="back">رجوع</button></div></section>';
+    const list = data.bookings.filter((b) => b.patientId === id).sort((a, b) => ((a.date + a.time) < (b.date + b.time) ? 1 : -1));
+    const visits = visitsOf(id);
+    const total = list.filter((b) => b.status !== 'cancelled').reduce((sum, b) => sum + Number(b.price), 0);
+    const paid = list.filter((b) => b.status !== 'cancelled').reduce((sum, b) => sum + Math.min(Number(b.paid), Number(b.price)), 0);
+    const due = Math.max(0, total - paid);
+    const finished = visits.length ? visits[visits.length - 1].courseDone : false;
+
+    return '<section class="panel">' +
+        '<div class="panel-head"><div class="row" style="align-items:center">' +
+        '<button class="btn sm" data-action="back">‹ رجوع</button>' +
+        '<div><h2 class="panel-title">' + esc(p.name) + '</h2>' +
+        '<p class="panel-sub">' + (p.phone ? '<bdi>' + esc(p.phone) + '</bdi>' : 'مفيش رقم') + (p.age ? ' · ' + esc(p.age) + ' سنة' : '') + '</p></div></div>' +
+        '<div class="row"><button class="btn sm gold" data-action="add-booking" data-patient="' + p.id + '">حجز جديد</button>' +
+        '<button class="btn sm" data-action="new-visit" data-patient="' + p.id + '">جلسة جديدة</button>' +
+        '<button class="btn sm" data-action="edit-patient" data-patient="' + p.id + '">تعديل البيانات</button></div></div>' +
+        '<dl class="facts">' +
+        '<div><dt>العنوان</dt><dd>' + esc(p.address || '-') + '</dd></div>' +
+        '<div><dt>الملاحظات</dt><dd>' + esc(p.notes || '-') + '</dd></div>' +
+        '<div><dt>الحالة</dt><dd>' + (visits.length ? (finished ? 'العلاج خلص' : 'تحت العلاج · ' + visits.length + ' جلسة') : 'لسه مفيش جلسات') + '</dd></div>' +
+        '</dl>' +
+        '<div class="money"><div><span>إجمالي الخدمات</span><b>' + money(total) + '</b></div>' +
+        '<div><span>المدفوع</span><b>' + money(paid) + '</b></div>' +
+        '<div><span>المتبقي</span><b class="' + (due > 0 ? 'due' : '') + '">' + money(due) + '</b></div></div>' +
+        '<p class="label">الحجوزات (' + list.length + ')</p>' +
+        (list.length
+            ? '<ul class="history">' + list.map((b) =>
+                '<li><div class="history-head"><span><bdi>' + dateLabel(b.date) + '</bdi> · <bdi>' + esc(fmtTime(b.time)) + '</bdi> · ' + (b.day || dayName(b.date)) + '</span>' + badge(b.status) + '</div>' +
+                '<p>' + esc(b.service) + ' · ' + money(b.price) + '، مدفوع ' + money(b.paid) + '</p>' +
+                (b.plan ? '<p class="note hint">خطة العلاج: ' + esc(b.plan) + '</p>' : '') +
+                '<div class="row"><button class="btn sm" data-action="edit-booking" data-id="' + b.id + '" data-patient="' + p.id + '">تعديل الحجز</button>' +
+                (b.status === 'new' ? '<button class="btn sm gold" data-action="status" data-id="' + b.id + '" data-status="confirmed">تأكيد</button>' : '') +
+                '</div></li>').join('') + '</ul>'
+            : '<p class="empty">مفيش حجوزات.</p>') +
+        '<p class="label">سجل الجلسات (' + visits.length + ') ' + (visits.length ? (finished ? '· العلاج خلص' : '· محتاج جلسة تانية') : '') + '</p>' +
+        (visits.length
+            ? '<ul class="history">' + visits.map((v, i) =>
+                '<li><div class="history-head"><span><b>' + sessionLabel(i + 1) + '</b> · <bdi>' + dateLabel(v.date) + '</bdi></span>' +
+                '<span class="row"><button class="btn sm" data-action="edit-visit" data-patient="' + p.id + '" data-id="' + v.id + '">تعديل</button>' +
+                '<button class="btn sm danger" data-action="delete-visit" data-id="' + v.id + '">حذف</button></span></div>' +
+                ((v.steps || []).length ? '<p class="steps">' + stepTags(v.steps) + '</p>' : '') +
+                (v.done ? '<p class="note"><b>اللي اتعمل: </b>' + esc(v.done) + '</p>' : '') +
+                (v.plan ? '<p class="note"><b>خطة العلاج: </b>' + esc(v.plan) + '</p>' : '') +
+                '<p class="note"><b>الجلسة الجاية: </b>' + (v.courseDone ? 'العلاج خلص، مش محتاج جلسة تانية' : (v.nextPlan || 'لسه محتاج جلسة تانية')) + '</p>' +
+                '</li>').join('') + '</ul>'
+            : '<div class="empty"><p>مفيش جلسات مسجلة لسه.</p>' +
+              '<button class="btn sm gold" data-action="new-visit" data-patient="' + p.id + '">سجّل أول جلسة</button></div>') +
+        xrayBlock(p) +
+        '</section>';
+}
+
+function globalResults() {
+    const needle = globalQ.trim();
+    if (!needle) return '';
+    const hits = data.patients.filter((p) => p.name.includes(needle) || String(p.phone || '').includes(needle)).slice(0, 6);
+    if (!hits.length) return '<div class="results"><p class="hint">مفيش مريض بالاسم أو الرقم ده.</p></div>';
+    return '<div class="results">' + hits.map((p) => {
+        const n = data.bookings.filter((b) => b.patientId === p.id).length;
+        return '<button class="result" data-action="open-file" data-patient="' + p.id + '">' +
+            '<b>' + esc(p.name) + '</b><span>' + (p.phone ? '<bdi>' + esc(p.phone) + '</bdi>' : '') + (n ? ' · ' + n + ' حجز' : '') + '</span></button>';
+    }).join('') + '</div>';
+}
+
 function render() {
     document.title = (((data.settings || {}).name) || 'العيادة') + ' · سجل المرضى';
     const today = todayIso();
@@ -330,16 +508,22 @@ function render() {
         '<p class="tag">' + (((data.settings || {}).address) ? esc(data.settings.address) + ((data.settings || {}).phone ? ' · ' + esc(data.settings.phone) : '') : 'سجل المرضى، المواعيد، الحسابات، وحجز الكشف') + '</p>' +
         '<div class="stats"><div><b>' + todayCount + '</b><span>حجوزات اليوم</span></div>' +
         '<div><b>' + pending + '</b><span>طلبات جديدة</span></div>' +
-        '<div><b>' + data.patients.length + '</b><span>إجمالي المرضى</span></div></div></header>' +
+        '<div><b>' + data.patients.length + '</b><span>إجمالي المرضى</span></div></div>' +
+        '<div class="topsearch"><input class="inp" id="globalsearch" value="' + esc(globalQ) + '" placeholder="ابحث باسم المريض أو الموبايل من أي مكان" autocomplete="off">' +
+        (globalQ.trim() ? globalResults() : '') + '</div></header>' +
         '<nav class="tabs">' +
-        [['register', 'السجل'], ['schedule', 'المواعيد'], ['money', 'الحسابات'], ['follow', 'متابعة المرضى'], ['settings', 'الإعدادات'], ['logout', 'خروج']].map(([v, l]) =>
-            '<button class="tab' + (tab === v ? ' on' : '') + '" data-action="tab" data-tab="' + v + '">' + l + '</button>').join('') +
+        [['home', 'الرئيسية'], ['register', 'السجل'], ['schedule', 'المواعيد'], ['money', 'الحسابات'], ['follow', 'المتابعة'], ['settings', 'الإعدادات'], ['logout', 'خروج']].map(([v, l]) =>
+            '<button class="tab' + ((patientId ? false : tab === v) ? ' on' : '') + '" data-action="tab" data-tab="' + v + '">' + l + '</button>').join('') +
         '</nav>' +
-        (tab === 'register' ? registerPanel() : tab === 'schedule' ? schedulePanel() : tab === 'money' ? moneyPanel() : tab === 'follow' ? followPanel() : tab === 'settings' ? settingsPanel() : '');
+        (patientId ? patientPage(patientId)
+            : tab === 'home' ? homePanel()
+            : tab === 'register' ? registerPanel() : tab === 'schedule' ? schedulePanel() : tab === 'money' ? moneyPanel() : tab === 'follow' ? followPanel() : tab === 'settings' ? settingsPanel() : '');
     const search = document.getElementById('search');
     if (search && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
     const followSearch = document.getElementById('follow-search');
     if (followSearch && followQ) { followSearch.focus(); followSearch.setSelectionRange(followQ.length, followQ.length); }
+    const globalSearch = document.getElementById('globalsearch');
+    if (globalSearch && globalQ) { globalSearch.focus(); globalSearch.setSelectionRange(globalQ.length, globalQ.length); }
 }
 
 /* ---------- sheet ---------- */
@@ -473,8 +657,10 @@ document.addEventListener('click', async (event) => {
                 return;
             }
             tab = el.dataset.tab;
+            patientId = '';
             notice = '';
             render();
+            window.scrollTo(0, 0);
         } else if (action === 'date-filter') { dateFilter = el.dataset.value; render(); }
         else if (action === 'status-filter') { statusFilter = el.dataset.value; render(); }
         else if (action === 'clear-filters') { q = ''; dateFilter = 'all'; statusFilter = 'all'; render(); }
@@ -511,7 +697,16 @@ document.addEventListener('click', async (event) => {
             closeSheet();
             await load();
         }
-        else if (action === 'open-file') patientFileSheet(el.dataset.patient);
+        else if (action === 'open-file') { patientId = el.dataset.patient; globalQ = ''; render(); window.scrollTo(0, 0); }
+        else if (action === 'back') { patientId = ''; render(); window.scrollTo(0, 0); }
+        else if (action === 'install-app') {
+            if (installEvt) { const evt = installEvt; installEvt = null; try { await evt.prompt(); } catch (error) {} }
+            render();
+        }
+        else if (action === 'dismiss-install') {
+            try { localStorage.setItem('installHint', 'off'); } catch (error) {}
+            render();
+        }
         else if (action === 'edit-patient') patientFileSheet(el.dataset.patient, true);
         else if (action === 'cancel-edit-patient') patientFileSheet(el.dataset.patient, false);
         else if (action === 'add-booking') bookingSheet('', el.dataset.patient);
@@ -538,6 +733,7 @@ document.addEventListener('click', async (event) => {
 
 document.addEventListener('input', (event) => {
     if (event.target.id === 'search') { q = event.target.value; render(); }
+    if (event.target.id === 'globalsearch') { globalQ = event.target.value; render(); }
     if (event.target.id === 'follow-search') { followQ = event.target.value; render(); }
 });
 
@@ -568,19 +764,16 @@ document.addEventListener('submit', async (event) => {
     try {
         if (form.dataset.form === 'patient') {
             await api('/api/patients/' + form.dataset.id, 'PATCH', values);
+            if (patientId) closeSheet();
             await load();
-            patientFileSheet(form.dataset.id, false);
+            if (!patientId) patientFileSheet(form.dataset.id, false);
         } else if (form.dataset.form === 'booking') {
-            const patientId = form.dataset.patient;
-            if (form.dataset.id) {
-                await api('/api/bookings/' + form.dataset.id, 'PATCH', values);
-                await load();
-                patientFileSheet(patientId, false);
-            } else {
-                await api('/api/bookings', 'POST', { ...values, patientId, name: (patientOf(patientId) || {}).name });
-                await load();
-                patientFileSheet(patientId, false);
-            }
+            const owner = form.dataset.patient;
+            if (form.dataset.id) await api('/api/bookings/' + form.dataset.id, 'PATCH', values);
+            else await api('/api/bookings', 'POST', { ...values, patientId: owner, name: (patientOf(owner) || {}).name });
+            if (patientId) closeSheet();
+            await load();
+            if (!patientId) patientFileSheet(owner, false);
         } else if (form.dataset.form === 'settings') {
             await api('/api/settings', 'PUT', values);
             notice = 'تم حفظ بيانات العيادة.';

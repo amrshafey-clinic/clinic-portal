@@ -388,7 +388,7 @@ async function publicSlots(req, res, url) {
 
 /* ---------- static ---------- */
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 function serveFile(res, file) {
     const full = path.join(PUBLIC, path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
@@ -432,7 +432,7 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'GET' && (p === '/login' || p === '/book')) {
             return serveFile(res, p === '/login' ? 'login.html' : 'book.html') || bad(res, 404, 'not found');
         }
-        if (req.method === 'GET' && /^\/[\w.-]+\.(css|js|png|svg|ico)$/.test(p) && serveFile(res, p.slice(1))) return;
+        if (req.method === 'GET' && /^\/(?:icons\/)?[\w.-]+\.(css|js|png|svg|ico|json|webmanifest)$/.test(p) && serveFile(res, p.slice(1))) return;
 
         const user = await currentUser(req);
         if (!user) {

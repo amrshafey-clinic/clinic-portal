@@ -3,12 +3,27 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>سجل العيادة</title>
+    <title>BlanQet Dental Clinic</title>
+    <meta name="theme-color" content="#1b1613">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64.png">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="BlanQet">
+    <meta name="mobile-web-app-capable" content="yes">
     <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <div class="wrap" id="app"></div>
 <dialog class="sheet" id="sheet"></dialog>
 <script src="/staff.js"></script>
+<script>
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+            navigator.serviceWorker.register('/sw.js').catch(function () {});
+        });
+    }
+</script>
 </body>
 </html>

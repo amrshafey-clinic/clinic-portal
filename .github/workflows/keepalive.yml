@@ -1,0 +1,25 @@
+# Keeps the free Render instance warm during clinic hours so the portal opens
+# fast in the morning. Render free sleeps after 15 minutes idle; a hit every
+# 10 minutes keeps it awake without going over the 750 free instance hours.
+name: keepalive
+
+on:
+  schedule:
+    # every 10 minutes, 06:00-21:59 UTC = 08:00-23:59 Cairo
+    - cron: '*/10 6-21 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake the clinic portal
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 https://clinic-portal-34u6.onrender.com/api/health || true)
+            echo "attempt $i -> $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 20
+          done
+          echo "portal did not answer with 200"
+          exit 0
