@@ -126,3 +126,11 @@ node migrate.mjs --seed                            # إدخال بيانات ت�
 - الخطة المجانية من غير أي ضمان تشغيل ولا دعم، ومش المفروض عيادة تعتمد عليها للأبد مع بيانات مرضى حقيقية.
 - Render المجاني ممكن يعيد تشغيل الخدمة في أي وقت: التطبيق بيقف دقيقة ويرجع، والبيانات مش بتضيع لأنها في Neon.
 - النسخ الاحتياطي على الخطة المجانية مسؤوليتك: `pg_dump` من رابط Neon كل فترة.
+
+## Windows X-ray bridge (`bridge/`)
+
+One-click PowerShell watcher for the clinic PC: it watches the folder Nanopix saves
+into and posts each new image to `/api/ingest/xray` with the clinic token. The portal
+attaches it to the patient whose file is open (marked by the staff UI, expires after
+45 idle minutes); with nothing open the image waits in the unassigned queue and staff
+assign it with one tap. Hand over `BlanQet-Bridge.zip`; see `bridge/README-عربي.txt`.

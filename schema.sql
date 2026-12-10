@@ -109,3 +109,13 @@ create index if not exists xray_patient_idx on xray_image (patient_id, created_a
 
 -- Per-clinic token the bridge program on the clinic PC posts new X-rays with.
 alter table clinic_settings add column if not exists ingest_token text;
+
+-- X-rays can arrive from the bridge before anyone picked the patient:
+-- they wait in an unassigned queue instead of being attached to the wrong file.
+alter table xray_image alter column patient_id drop not null;
+create index if not exists xray_open_idx on xray_image (created_at desc) where patient_id is null;
+
+-- The patient whose file the staff member has open, so the bridge knows where a
+-- new X-ray belongs. Expires after a short idle window.
+alter table clinic_settings add column if not exists current_patient_id uuid references patient (id) on delete set null;
+alter table clinic_settings add column if not exists current_patient_at timestamptz;

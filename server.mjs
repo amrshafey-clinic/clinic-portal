@@ -148,7 +148,8 @@ async function state(res) {
     const prices = {};
     (await db.all('select name, price from service')).forEach((row) => { prices[row.name] = row.price; });
     const settings = { ...(await clinicSettings()), ingestToken: await ingestToken() };
-    return json(res, 200, { patients, bookings, visits, xrays, prices, settings });
+    const current = await currentPatientId();
+    return json(res, 200, { patients, bookings, visits, xrays, prices, settings, currentPatientId: current });
 }
 
 const dayOf = (iso) => {
@@ -309,8 +310,8 @@ async function saveXray(res, patientId, body) {
     const buffer = decodeImage(body);
     if (!buffer) return bad(res, 400, 'مفيش صورة في الطلب.');
     if (buffer.length > XRAY_MAX) return bad(res, 413, 'الصورة أكبر من 12 ميجا.');
-    const patient = await db.one('select id from patient where id = $1', [patientId]);
-    if (!patient) return bad(res, 404, 'المريض مش موجود.');
+    const patient = patientId ? await db.one('select id, name from patient where id = $1', [patientId]) : null;
+    if (patientId && !patient) return bad(res, 404, 'المريض مش موجود.');
     const mime = String(body.mime || 'image/jpeg').toLowerCase();
     const row = await db.one(
         `insert into xray_image (patient_id, filename, mime, byte_size, data, note)
@@ -319,7 +320,7 @@ async function saveXray(res, patientId, body) {
                    to_char(created_at, 'YYYY-MM-DD') as date`,
         [patientId, String(body.filename || 'xray').slice(0, 200), mime, buffer.length, buffer, String(body.note || '').slice(0, 300)],
     );
-    return json(res, 201, { xray: row });
+    return json(res, 201, { xray: row, patient: patient ? patient.name : null, queued: !patientId });
 }
 
 async function addXray(req, res, patientId) {
@@ -365,10 +366,34 @@ async function ingestXray(req, res) {
         let found = null;
         if (phone) found = await db.one("select id from patient where regexp_replace(phone, '\\D', '', 'g') = $1 order by created_at desc limit 1", [phone]);
         if (!found && name) found = await db.one('select id from patient where name = $1 order by created_at desc limit 1', [name]);
-        if (!found) return bad(res, 404, 'مفيش مريض مطابق للبيانات دي.');
-        patientId = found.id;
+        if (found) patientId = found.id;
     }
+    // No patient named in the request: use the file the clinic has open right now.
+    if (!patientId) patientId = await currentPatientId();
+    // Still nothing: hold it in the unassigned queue rather than guess.
     return await saveXray(res, patientId, body);
+}
+
+// The patient whose file was opened most recently in the portal. It goes stale
+// on purpose so a forgotten tab can never chart an X-ray to the wrong person.
+const CURRENT_TTL_MINUTES = 45;
+
+async function currentPatientId() {
+    const row = await db.one(
+        `select current_patient_id as id,
+                current_patient_at is not null
+                and current_patient_at > now() - ($1 || ' minutes')::interval as fresh
+         from clinic_settings where id = 1`,
+        [String(CURRENT_TTL_MINUTES)],
+    );
+    return row && row.fresh && row.id ? row.id : null;
+}
+
+async function markCurrentPatient(req, res, patientId) {
+    const patient = await db.one('select id from patient where id = $1', [patientId]);
+    if (!patient) return bad(res, 404, 'المريض مش موجود.');
+    await db.query('update clinic_settings set current_patient_id = $1, current_patient_at = now() where id = 1', [patientId]);
+    return json(res, 200, { currentPatientId: patientId, minutes: CURRENT_TTL_MINUTES });
 }
 
 async function publicConfig(res) {
@@ -457,6 +482,18 @@ const server = http.createServer(async (req, res) => {
         }
         const patientXrayMatch = p.match(/^\/api\/patients\/([\w-]+)\/xrays$/);
         if (patientXrayMatch && req.method === 'POST') return await addXray(req, res, patientXrayMatch[1]);
+        const patientCurrentMatch = p.match(/^\/api\/patients\/([\w-]+)\/current$/);
+        if (patientCurrentMatch && req.method === 'POST') return await markCurrentPatient(req, res, patientCurrentMatch[1]);
+        const xrayAssignMatch = p.match(/^\/api\/xrays\/([\w-]+)\/assign$/);
+        if (xrayAssignMatch && req.method === 'POST') {
+            const body = await readBody(req);
+            const target = String(body.patientId || '').trim();
+            const patient = await db.one('select id from patient where id = $1', [target]);
+            if (!patient) return bad(res, 404, 'المريض مش موجود.');
+            const row = await db.one('update xray_image set patient_id = $1 where id = $2 returning id, patient_id as "patientId"', [target, xrayAssignMatch[1]]);
+            if (!row) return bad(res, 404, 'الصورة مش موجودة.');
+            return json(res, 200, { xray: row });
+        }
         const xrayMatch = p.match(/^\/api\/xrays\/([\w-]+)$/);
         if (xrayMatch && req.method === 'DELETE') {
             await db.query('delete from xray_image where id = $1', [xrayMatch[1]]);

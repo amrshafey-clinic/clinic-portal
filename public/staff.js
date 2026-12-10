@@ -269,6 +269,38 @@ function followPanel() {
         '</section>';
 }
 
+let markedId = '';
+
+// Tell the server which patient's file is open, so an X-ray coming from the
+// clinic PC lands on the right person. The server forgets it after 45 minutes.
+function markCurrent(id) {
+    if (!id || markedId === id) return;
+    markedId = id;
+    api('/api/patients/' + id + '/current', 'POST', {}).catch(() => { markedId = ''; });
+}
+
+function openXrays() {
+    return (data.xrays || []).filter((x) => !x.patientId);
+}
+
+function queueBlock(patient) {
+    const images = openXrays();
+    if (!images.length) return '';
+    return '<div class="queue"><p class="label">صور مستنية تتحدد (' + images.length + ')</p>' +
+        '<p class="hint">وصلت من الجهاز ومحدش كان مفتوح، أو من غير اسم. حطها على المريض اللي قدامك بضغطة.</p>' +
+        '<div class="xray-grid">' + images.map((x) => {
+            const isImage = String(x.mime || '').startsWith('image/');
+            return '<div class="xray">' +
+                (isImage
+                    ? '<a href="/api/xrays/' + x.id + '" target="_blank" rel="noopener"><img src="/api/xrays/' + x.id + '" alt="أشعة ' + esc(x.date) + '" loading="lazy"></a>'
+                    : '<a class="file" href="/api/xrays/' + x.id + '" target="_blank" rel="noopener">' + esc(x.filename || 'DICOM') + '</a>') +
+                '<span>' + esc(x.date) + '</span>' +
+                '<button class="btn sm gold" data-action="assign-xray" data-id="' + x.id + '" data-patient="' + patient.id + '">حطها على المريض ده</button>' +
+                '<button class="btn sm danger" data-action="delete-xray" data-id="' + x.id + '">حذف</button>' +
+                '</div>';
+        }).join('') + '</div></div>';
+}
+
 function xrayBlock(patient) {
     const images = (data.xrays || []).filter((x) => x.patientId === patient.id);
     return '<div class="xray-box"><p class="label">أشعة المريض</p>' +
@@ -422,6 +454,12 @@ function homePanel() {
                     badge(b.status) + '</div>' + statusActions(b, p, true) + '</li>';
             }).join('') + '</ul>'
             : '<div class="empty"><p>مفيش مواعيد النهاردة.</p><button class="btn sm" data-action="new-patient">احجز مريض</button></div>') +
+        (openXrays().length
+            ? '<div class="attention"><p class="label">صور مستنية تتحدد (' + openXrays().length + ')</p>' +
+              '<p class="hint">افتح ملف المريض واضغط «حطها على المريض ده».</p>' +
+              '<div class="chips">' + openXrays().slice(0, 6).map((x) =>
+                  '<a class="chip" href="/api/xrays/' + x.id + '" target="_blank" rel="noopener">صورة ' + esc(x.date) + '</a>').join('') + '</div></div>'
+            : '') +
         '<p class="label">آخر مرضى اتضافوا</p>' +
         '<div class="chips">' + recent.map((p) =>
             '<button class="chip" data-action="open-file" data-patient="' + p.id + '">' + esc(p.name) + '</button>').join('') + '</div>' +
@@ -480,6 +518,7 @@ function patientPage(id) {
                 '</li>').join('') + '</ul>'
             : '<div class="empty"><p>مفيش جلسات مسجلة لسه.</p>' +
               '<button class="btn sm gold" data-action="new-visit" data-patient="' + p.id + '">سجّل أول جلسة</button></div>') +
+        queueBlock(p) +
         xrayBlock(p) +
         '</section>';
 }
@@ -522,6 +561,7 @@ function render() {
     if (search && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
     const followSearch = document.getElementById('follow-search');
     if (followSearch && followQ) { followSearch.focus(); followSearch.setSelectionRange(followQ.length, followQ.length); }
+    if (patientId) markCurrent(patientId);
     const globalSearch = document.getElementById('globalsearch');
     if (globalSearch && globalQ) { globalSearch.focus(); globalSearch.setSelectionRange(globalQ.length, globalQ.length); }
 }
@@ -699,6 +739,10 @@ document.addEventListener('click', async (event) => {
         }
         else if (action === 'open-file') { patientId = el.dataset.patient; globalQ = ''; render(); window.scrollTo(0, 0); }
         else if (action === 'back') { patientId = ''; render(); window.scrollTo(0, 0); }
+        else if (action === 'assign-xray') {
+            await api('/api/xrays/' + el.dataset.id + '/assign', 'POST', { patientId: el.dataset.patient });
+            await load();
+        }
         else if (action === 'install-app') {
             if (installEvt) { const evt = installEvt; installEvt = null; try { await evt.prompt(); } catch (error) {} }
             render();

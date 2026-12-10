@@ -247,3 +247,7 @@ dialog.sheet::backdrop { background: rgba(27,22,19,.35); }
 .installcard span { display: block; font-size: 11.5px; color: rgba(255,255,255,.72); }
 .installcard .btn { background: rgba(255,255,255,.12); color: #fff; border-color: rgba(255,255,255,.18); }
 .installcard .btn.gold { background: var(--gold); color: var(--dark); border-color: var(--gold); }
+
+.queue { padding: 12px; margin: 14px 0; border-radius: 14px; background: #fdf6e7; box-shadow: inset 0 0 0 1px #f0e0be; }
+.queue .hint { margin: 4px 0 10px; }
+.queue .xray .btn { width: 100%; }
